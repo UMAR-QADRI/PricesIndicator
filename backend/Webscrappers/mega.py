@@ -545,8 +545,8 @@ def root():
         "name": "Mega.pk Product Search API",
         "status": "running",
         "endpoints": {
-            "search": "/api/search?keyword=iphone&limit=20",
-            "fast_search": "/api/search?keyword=iphone&limit=20&details=false",
+            "search": "/api/search?keyword=iphone&limit=10",
+            "fast_search": "/api/search?keyword=iphone&limit=10&details=false",
             "debug": "/api/search?keyword=iphone&debug=true",
             "health": "/health",
             "docs": "/docs",
@@ -562,7 +562,7 @@ def health():
 @app.get("/api/search")
 def search_products(
     keyword: str = Query(..., min_length=1, max_length=120),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(10, ge=1, le=100),
     details: bool = Query(True, description="Open each product page for exact price, discount and warranty"),
     debug: bool = Query(False),
 ):

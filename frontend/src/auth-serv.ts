@@ -317,7 +317,7 @@ export class AuthServ {
   searchScrapers(
     keyword: string,
     scrapers: string[],
-    limit = 20
+    limit = 10
   ): Observable<ScraperSearchResponse> {
     return this.http.post<ScraperSearchResponse>(
       `${this.apiUrl}/api/scrapers/search`,

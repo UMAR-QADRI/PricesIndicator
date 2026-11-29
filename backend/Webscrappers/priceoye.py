@@ -994,12 +994,12 @@ async def scrape_product(browser, item, semaphore):
 @app.get("/")
 async def home():
     return {"name": "PriceOye Product Scraper", "version": "6.3.1", "status": "running",
-            "endpoints": {"search": "/api/search?keyword=iphone&limit=20",
+            "endpoints": {"search": "/api/search?keyword=iphone&limit=10",
                           "product": "/api/product?url=https://priceoye.pk/mobiles/apple/apple-iphone-17-pro"}}
 
 
 @app.get("/api/search")
-async def search_products(keyword: str = Query(..., min_length=1), limit: int = Query(20, ge=1, le=100)):
+async def search_products(keyword: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=100)):
     keyword = clean_text(keyword)
     if not keyword: raise HTTPException(400, "Keyword cannot be empty.")
     async with async_playwright() as playwright:

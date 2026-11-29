@@ -1,55 +1,48 @@
 # ============================================================
-# DARAZ PRODUCT SEARCH API
-# FastAPI + Playwright
+# DARAZ PRODUCT SEARCH API  (FAST build)
+# FastAPI + Playwright (async, one shared browser)
 #
-# Windows-safe synchronous Playwright version
+# Version 5.1.0  -  reviews fixed
+#   Search:  GET /api/search?keyword=iphone+17+pro+max&limit=10
+#   Options: &reviews=true|false     customer reviews (default true)
+#            &review_limit=10        max reviews per product (1-50)
+#            &details=true|false     open every product page (slower)
+#            &debug=true             adds "review_debug" (why a product has no reviews)
+#   Debug:   GET /api/debug/reviews?item_id=123456789   (raw review API answer)
 #
-# Search:
-# GET /api/search?keyword=iphone+17+pro+max&limit=20
+# Review strategy (fast first, accurate fallbacks):
+#   1. Daraz review API from the warm session page (parallel, rate-limited, retried).
+#   2. If blocked/empty for everything: same API called from a real product page
+#      (correct referer + cookies).
+#   3. Per product still failing: open its product page, read the page's own
+#      getReviewList response, then fall back to reading the review DOM.
+#   Products whose listing says 0 reviews are skipped (saves time).
 #
-# v4.1.0: adds customer reviews (author, rating, stars, date,
-#         text, images); removes referral_code, official_store,
-#         daraz_choice.
+# Install:  pip install fastapi uvicorn playwright && playwright install chromium
+# Run:      python daraz.py
 # ============================================================
+
+import sys
+import asyncio
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 import json
+import logging
+import math
 import re
-import sys
-from typing import Optional, Any
+import time
+from contextlib import asynccontextmanager
+from typing import Any, Optional
 from urllib.parse import quote, urljoin
 
-from fastapi import FastAPI, Query, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from playwright.async_api import async_playwright
 
-from playwright.sync_api import (
-    sync_playwright,
-    TimeoutError as PlaywrightTimeoutError,
-)
-
-
-# ============================================================
-# APPLICATION
-# ============================================================
-
-app = FastAPI(
-    title="Daraz Product Search API",
-    description="Search and enrich Daraz products using Playwright",
-    version="4.1.0",
-)
-
-
-# ============================================================
-# CORS
-# ============================================================
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+log = logging.getLogger("daraz")
 
 # ============================================================
 # CONSTANTS
@@ -57,2288 +50,863 @@ app.add_middleware(
 
 DARAZ_BASE_URL = "https://www.daraz.pk"
 
-DEFAULT_LIMIT = 20
+DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
 
-BROWSER_TIMEOUT = 60000
-DETAIL_TIMEOUT = 30000
+NAVIGATION_TIMEOUT = 30000
+MAX_SEARCH_PAGES = 10
+SEARCH_WAVE = 3
+DEFAULT_REVIEW_LIMIT = 20
+MAX_REVIEWS = 50
+REVIEW_PAGE_SIZE = 20
+MAX_REVIEW_PAGES = 20
+MAX_CONCURRENT_REVIEW_REQUESTS = 6   # simultaneous review API calls (too many = Daraz throttles)
+MAX_BROWSER_PAGES = 4
+CACHE_TTL = 300
 
-# Set this to False if you only want search-page scraping.
-ENRICH_DETAILS = True
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
 
-# Reviews are collected on each product's detail page
-# (only works when ENRICH_DETAILS is True).
-ENRICH_REVIEWS = True
-MAX_REVIEWS = 50          # max reviews per product
-REVIEW_PAGE_SIZE = 5      # reviews per API request
-MAX_REVIEW_PAGES = 20     # safety cap on API pages per product
+BLOCKED_TYPES = {"image", "media", "font"}
+BLOCKED_HOSTS = ("google-analytics", "googletagmanager", "doubleclick", "facebook.net", "facebook.com/tr",
+                 "clarity.ms", "hotjar", "tiktok", "snapchat", "pinterest", "criteo", "googlesyndication")
+BOT_MARKERS = ("punish", "captcha", "unusual traffic", "slide to verify", "nocaptcha")
+
+STATE: dict = {}
+CACHE: dict = {}
+SESSION_LOCK: Optional[asyncio.Lock] = None
+
+
+def cache_get(key):
+    hit = CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    CACHE.pop(key, None)
+    return None
+
+
+def cache_set(key, value):
+    if len(CACHE) > 300:
+        CACHE.clear()
+    CACHE[key] = (time.time(), value)
+
+
+async def block_route(route):
+    req = route.request
+    if req.resource_type in BLOCKED_TYPES or any(h in req.url for h in BLOCKED_HOSTS):
+        await route.abort()
+    else:
+        await route.continue_()
 
 
 # ============================================================
-# TEXT HELPERS
+# APPLICATION
 # ============================================================
 
-def clean_text(value: Optional[str]) -> Optional[str]:
-    if not value:
+@asynccontextmanager
+async def lifespan(app):
+    global SESSION_LOCK
+    SESSION_LOCK = asyncio.Lock()
+    playwright = await async_playwright().start()
+    browser = await playwright.chromium.launch(
+        headless=True, args=["--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox"])
+    context = await browser.new_context(viewport={"width": 1440, "height": 900}, locale="en-PK",
+                                        timezone_id="Asia/Karachi", user_agent=USER_AGENT)
+    await context.route("**/*", block_route)
+    STATE.update(playwright=playwright, browser=browser, context=context, session=None,
+                 page_sem=asyncio.Semaphore(MAX_BROWSER_PAGES),
+                 review_sem=asyncio.Semaphore(MAX_CONCURRENT_REVIEW_REQUESTS))
+    try:
+        await get_session()
+    except Exception as exc:
+        log.warning("warm-up failed (will retry on first search): %s", exc)
+    try:
+        yield
+    finally:
+        await context.close()
+        await browser.close()
+        await playwright.stop()
+
+
+app = FastAPI(title="Daraz Product Search API",
+              description="Search and enrich Daraz products using Playwright", version="5.1.0",
+              lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+async def get_session():
+    """One long-lived tab on daraz.pk; same-origin fetch() calls run from it."""
+    async with SESSION_LOCK:
+        page = STATE.get("session")
+        try:
+            usable = page is not None and not page.is_closed() and page.url.startswith("http")
+            if usable and any(m in page.url.lower() for m in ("punish", "captcha")):
+                usable = False
+        except Exception:
+            usable = False
+        if not usable:
+            if page is not None:
+                try:
+                    await page.close()
+                except Exception:
+                    pass
+            page = await STATE["context"].new_page()
+            await page.goto(DARAZ_BASE_URL + "/", wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
+            STATE["session"] = page
+        return page
+
+
+# ============================================================
+# TEXT / NUMBER / URL HELPERS
+# ============================================================
+
+def clean_text(value: Any) -> Optional[str]:
+    if value is None:
         return None
-
-    value = re.sub(r"\s+", " ", str(value))
-    value = value.strip()
-
-    return value if value else None
+    value = re.sub(r"\s+", " ", str(value)).strip()
+    return value or None
 
 
 def normalize_text(value: Optional[str]) -> str:
     if not value:
         return ""
-
-    value = str(value).lower()
-
-    value = re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        value,
-    )
-
-    return re.sub(
-        r"\s+",
-        " ",
-        value,
-    ).strip()
+    value = re.sub(r"[^a-z0-9]+", " ", str(value).lower())
+    return re.sub(r"\s+", " ", value).strip()
 
 
-# ============================================================
-# NUMBER HELPERS
-# ============================================================
+def normalize_for_match(value):
+    return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+
+def text_matches_keyword(text, keyword):
+    haystack = normalize_for_match(text)
+    if not haystack:
+        return False
+    if normalize_for_match(keyword) in haystack:
+        return True
+    tokens = [normalize_for_match(t) for t in re.findall(r"[A-Za-z0-9]+", keyword or "")]
+    tokens = [t for t in tokens if t]
+    return bool(tokens) and all(t in haystack for t in tokens)
+
 
 def parse_number(value: Any):
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-
     if isinstance(value, (int, float)):
         return value
-
-    value = str(value)
-
-    value = value.replace(",", "")
-    value = value.replace("₨", "")
-    value = value.replace("Rs.", "")
-    value = value.replace("Rs", "")
-    value = value.strip()
-
-    match = re.search(
-        r"\d+(?:\.\d+)?",
-        value,
-    )
-
+    value = str(value).replace(",", "").replace("₨", "").replace("Rs.", "").replace("Rs", "").strip()
+    match = re.search(r"\d+(?:\.\d+)?", value)
     if not match:
         return None
-
+    number = match.group(0)
     try:
-        number = match.group(0)
-
-        if "." in number:
-            return float(number)
-
-        return int(number)
-
+        return float(number) if "." in number else int(number)
     except (ValueError, TypeError):
         return None
 
 
 def parse_review_count(value: Any):
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-
     if isinstance(value, (int, float)):
         return int(value)
-
-    value = str(value).lower().strip()
-
-    # Examples:
-    # 1,234
-    # 1.2k
-    # 2m
-    match = re.search(
-        r"([\d,.]+)\s*([km])?",
-        value,
-        re.IGNORECASE,
-    )
-
+    match = re.search(r"([\d,.]+)\s*([km])?", str(value).lower().strip(), re.IGNORECASE)
     if not match:
         return None
-
     try:
-        number = float(
-            match.group(1).replace(",", "")
-        )
-
-        multiplier = match.group(2)
-
-        if multiplier == "k":
-            number *= 1000
-
-        elif multiplier == "m":
-            number *= 1000000
-
-        return int(number)
-
-    except (ValueError, TypeError):
+        number = float(match.group(1).replace(",", ""))
+    except ValueError:
         return None
+    if match.group(2) == "k":
+        number *= 1000
+    elif match.group(2) == "m":
+        number *= 1000000
+    return int(number)
 
 
 def parse_rating(value: Any):
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-
-    value = str(value)
-
-    match = re.search(
-        r"(?<!\d)([0-5](?:\.\d+)?)(?!\d)",
-        value,
-    )
-
+    match = re.search(r"(?<!\d)([0-5](?:\.\d+)?)(?!\d)", str(value))
     if not match:
         return None
-
     try:
         rating = float(match.group(1))
-
-        if 0 <= rating <= 5:
-            return rating
-
     except ValueError:
-        pass
+        return None
+    return rating if 0 <= rating <= 5 else None
 
-    return None
-
-
-# ============================================================
-# URL HELPERS
-# ============================================================
 
 def normalize_url(url: Optional[str]) -> Optional[str]:
     if not url:
         return None
-
-    url = url.strip()
-
+    url = str(url).strip()
     if url.startswith("//"):
         return "https:" + url
-
     if url.startswith("/"):
-        return urljoin(
-            DARAZ_BASE_URL,
-            url,
-        )
-
+        return urljoin(DARAZ_BASE_URL, url)
     return url
 
 
-def extract_product_id(
-    url: Optional[str],
-) -> Optional[str]:
-
+def extract_product_id(url: Optional[str]) -> Optional[str]:
     if not url:
         return None
-
-    patterns = [
-        r"-i(\d+)-",
-        r"-i(\d+)\.html",
-        r"/i(\d+)\.html",
-        r"i(\d+)\.html",
-    ]
-
-    for pattern in patterns:
-        match = re.search(
-            pattern,
-            url,
-            re.IGNORECASE,
-        )
-
+    for pattern in (r"-i(\d+)-", r"-i(\d+)\.html", r"/i(\d+)\.html", r"i(\d+)\.html"):
+        match = re.search(pattern, url, re.IGNORECASE)
         if match:
             return match.group(1)
-
     return None
 
-
-# ============================================================
-# GENERIC LOCATOR HELPERS
-# ============================================================
-
-def get_first_text(
-    card,
-    selectors,
-    minimum_length=1,
-):
-    for selector in selectors:
-
-        try:
-            locator = card.locator(selector)
-
-            count = locator.count()
-
-            if count == 0:
-                continue
-
-            for i in range(min(count, 10)):
-
-                try:
-                    text = clean_text(
-                        locator.nth(i).inner_text(
-                            timeout=2500
-                        )
-                    )
-
-                    if (
-                        text
-                        and len(text) >= minimum_length
-                    ):
-                        return text
-
-                except Exception:
-                    continue
-
-        except Exception:
-            continue
-
-    return None
-
-
-def get_first_attribute(
-    locator,
-    attributes,
-):
-    for attribute in attributes:
-        try:
-            value = locator.get_attribute(attribute)
-
-            if value:
-                value = clean_text(value)
-
-                if value:
-                    return value
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - TITLE
-# ============================================================
-
-def extract_title(card):
-
-    selectors = [
-        '[data-qa-locator="product-title"]',
-        '[data-qa-locator="product-item-title"]',
-        '[class*="title"]',
-        '[class*="Title"]',
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-    ]
-
-    title = get_first_text(
-        card,
-        selectors,
-        minimum_length=5,
-    )
-
-    if title:
-        return title
-
-    try:
-        links = card.locator("a")
-
-        count = links.count()
-
-        for i in range(min(count, 15)):
-
-            text = clean_text(
-                links.nth(i).inner_text(
-                    timeout=2000
-                )
-            )
-
-            if text and len(text) >= 10:
-                return text
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - PRODUCT URL
-# ============================================================
-
-def extract_product_url(card):
-
-    try:
-        links = card.locator("a")
-
-        count = links.count()
-
-        for i in range(count):
-
-            try:
-                href = links.nth(i).get_attribute("href")
-
-                href = normalize_url(href)
-
-                if not href:
-                    continue
-
-                if "/products/" in href:
-                    return href
-
-            except Exception:
-                continue
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - IMAGE
-# ============================================================
-
-def extract_image(card):
-
-    try:
-        images = card.locator("img")
-
-        count = images.count()
-
-        for i in range(count):
-
-            image = images.nth(i)
-
-            value = get_first_attribute(
-                image,
-                [
-                    "src",
-                    "data-src",
-                    "data-original",
-                    "data-lazy-src",
-                    "data-ks-lazyload",
-                ],
-            )
-
-            if value:
-                return normalize_url(value)
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - PRICE
-# ============================================================
-
-def extract_price(card):
-
-    selectors = [
-        '[data-qa-locator="product-price"]',
-        '[class*="price"]',
-        '[class*="Price"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-            locator = card.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                try:
-                    text = clean_text(
-                        locator.nth(i).inner_text(
-                            timeout=2000
-                        )
-                    )
-
-                    if not text:
-                        continue
-
-                    if (
-                        "Rs" in text
-                        or "₨" in text
-                    ):
-                        value = parse_number(text)
-
-                        if value is not None:
-                            return value
-
-                except Exception:
-                    continue
-
-        except Exception:
-            continue
-
-    try:
-        text = clean_text(
-            card.inner_text()
-        )
-
-        if text:
-
-            match = re.search(
-                r"(?:Rs\.?|₨)\s*([\d,]+(?:\.\d+)?)",
-                text,
-                re.IGNORECASE,
-            )
-
-            if match:
-                return parse_number(
-                    match.group(1)
-                )
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - ORIGINAL PRICE
-# ============================================================
-
-def extract_original_price(card):
-
-    selectors = [
-        '[data-qa-locator="product-original-price"]',
-        "del",
-        "s",
-        '[class*="origin"]',
-        '[class*="Origin"]',
-        '[class*="original"]',
-        '[class*="Original"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-            locator = card.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                try:
-                    text = clean_text(
-                        locator.nth(i).inner_text(
-                            timeout=2000
-                        )
-                    )
-
-                    value = parse_number(text)
-
-                    if value:
-                        return value
-
-                except Exception:
-                    continue
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - DISCOUNT
-# ============================================================
-
-def extract_discount(card):
-
-    selectors = [
-        '[data-qa-locator="product-discount"]',
-        '[class*="discount"]',
-        '[class*="Discount"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-            locator = card.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                try:
-                    text = clean_text(
-                        locator.nth(i).inner_text(
-                            timeout=2000
-                        )
-                    )
-
-                    if not text:
-                        continue
-
-                    match = re.search(
-                        r"-?\s*\d+\s*%",
-                        text,
-                    )
-
-                    if match:
-                        return match.group(0)
-
-                except Exception:
-                    continue
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - RATING
-# ============================================================
-
-def extract_rating(card):
-
-    selectors = [
-        '[data-qa-locator="product-rating"]',
-        '[class*="rating"]',
-        '[class*="Rating"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-            locator = card.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                try:
-                    text = clean_text(
-                        locator.nth(i).inner_text(
-                            timeout=2000
-                        )
-                    )
-
-                    rating = parse_rating(text)
-
-                    if rating is not None:
-                        return rating
-
-                except Exception:
-                    continue
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - REVIEW COUNT
-# ============================================================
-
-def extract_review_count(card):
-
-    try:
-        text = clean_text(
-            card.inner_text()
-        )
-
-        if not text:
-            return None
-
-        patterns = [
-            r"([\d,.]+\s*[km]?)\s*Ratings?",
-            r"([\d,.]+\s*[km]?)\s*Reviews?",
-        ]
-
-        for pattern in patterns:
-
-            match = re.search(
-                pattern,
-                text,
-                re.IGNORECASE,
-            )
-
-            if match:
-                return parse_review_count(
-                    match.group(1)
-                )
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - SELLER
-# ============================================================
-
-def extract_seller(card):
-
-    selectors = [
-        '[data-qa-locator="shop-name"]',
-        '[class*="shop-name"]',
-        '[class*="shopName"]',
-        '[class*="seller"]',
-        '[class*="Seller"]',
-        '[class*="store"]',
-        '[class*="Store"]',
-    ]
-
-    return get_first_text(
-        card,
-        selectors,
-        minimum_length=2,
-    )
-
-
-# ============================================================
-# SEARCH PAGE - BRAND
-# ============================================================
-
-def extract_brand(card):
-
-    selectors = [
-        '[data-qa-locator="product-brand"]',
-        '[class*="brand"]',
-        '[class*="Brand"]',
-    ]
-
-    return get_first_text(
-        card,
-        selectors,
-        minimum_length=2,
-    )
-
-
-# ============================================================
-# SEARCH PAGE - SHIPPING
-# ============================================================
-
-def extract_shipping(card):
-
-    try:
-        text = clean_text(
-            card.inner_text()
-        )
-
-        if not text:
-            return None
-
-        patterns = [
-            r"Free Shipping",
-            r"Free Delivery",
-        ]
-
-        for pattern in patterns:
-
-            match = re.search(
-                pattern,
-                text,
-                re.IGNORECASE,
-            )
-
-            if match:
-                return clean_text(
-                    match.group(0)
-                )
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - DELIVERY
-# ============================================================
-
-def extract_delivery(card):
-
-    try:
-        text = clean_text(
-            card.inner_text()
-        )
-
-        if not text:
-            return None
-
-        patterns = [
-            r"Delivery.{0,100}",
-            r"Deliver.{0,100}",
-        ]
-
-        for pattern in patterns:
-
-            match = re.search(
-                pattern,
-                text,
-                re.IGNORECASE,
-            )
-
-            if match:
-
-                result = clean_text(
-                    match.group(0)
-                )
-
-                if (
-                    result
-                    and len(result) < 150
-                ):
-                    return result
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# SEARCH PAGE - STOCK
-# ============================================================
-
-def extract_stock(
-    card,
-    price,
-):
-
-    try:
-
-        text = normalize_text(
-            card.inner_text()
-        )
-
-        out_of_stock_phrases = [
-            "out of stock",
-            "sold out",
-            "currently unavailable",
-            "unavailable",
-        ]
-
-        for phrase in out_of_stock_phrases:
-
-            if phrase in text:
-
-                return {
-                    "availability": "Out of Stock",
-                    "in_stock": False,
-                }
-
-        if price is not None:
-
-            return {
-                "availability": "In Stock",
-                "in_stock": True,
-            }
-
-    except Exception:
-        pass
-
-    return {
-        "availability": "Unknown",
-        "in_stock": None,
-    }
-
-
-# ============================================================
-# SEARCH PAGE PRODUCT
-# ============================================================
-
-def extract_search_product(
-    card,
-    keyword,
-):
-
-    title = extract_title(card)
-
-    if not title:
-        return None
-
-    product_url = extract_product_url(card)
-
-    image = extract_image(card)
-
-    price = extract_price(card)
-
-    original_price = extract_original_price(card)
-
-    discount = extract_discount(card)
-
-    rating = extract_rating(card)
-
-    review_count = extract_review_count(card)
-
-    seller = extract_seller(card)
-
-    brand = extract_brand(card)
-
-    shipping = extract_shipping(card)
-
-    delivery = extract_delivery(card)
-
-    stock = extract_stock(
-        card,
-        price,
-    )
-
-    product_id = extract_product_id(
-        product_url
-    )
-
-    return {
-        "title": title,
-        "price": price,
-        "original_price": original_price,
-        "discount": discount,
-        "currency": "PKR",
-        "availability": stock["availability"],
-        "in_stock": stock["in_stock"],
-        "seller": seller,
-        "seller_rating": None,
-        "rating": rating,
-        "review_count": review_count,
-        "image": image,
-        "product_url": product_url,
-        "product_id": product_id,
-        "brand": brand,
-        "shipping": shipping,
-        "delivery": delivery,
-        "reviews": [],
-        "_relevance": calculate_relevance(
-            keyword,
-            title,
-        ),
-    }
-
-
-# ============================================================
-# RELEVANCE
-# ============================================================
-
-def calculate_relevance(
-    keyword: str,
-    title: Optional[str],
-) -> float:
-
-    keyword_normalized = normalize_text(
-        keyword
-    )
-
-    title_normalized = normalize_text(
-        title
-    )
-
-    if not keyword_normalized:
-        return 0.0
-
-    if not title_normalized:
-        return 0.0
-
-    if keyword_normalized == title_normalized:
-        return 2.0
-
-    score = 0.0
-
-    keyword_words = keyword_normalized.split()
-    title_words = title_normalized.split()
-
-    if not keyword_words:
-        return 0.0
-
-    for word in keyword_words:
-
-        if word in title_words:
-            score += 1.0
-
-        elif any(
-            word in title_word
-            for title_word in title_words
-        ):
-            score += 0.5
-
-    score /= len(keyword_words)
-
-    if keyword_normalized in title_normalized:
-        score += 0.5
-
-    return round(
-        min(score, 2.0),
-        4,
-    )
-
-
-# ============================================================
-# DETAIL PAGE HELPERS
-# ============================================================
-
-def safe_body_text(page) -> str:
-
-    try:
-        return clean_text(
-            page.locator("body").inner_text(
-                timeout=5000
-            )
-        ) or ""
-
-    except Exception:
-        return ""
-
-
-def extract_meta_content(
-    page,
-    selectors,
-):
-
-    for selector in selectors:
-
-        try:
-            locator = page.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                value = locator.nth(i).get_attribute(
-                    "content"
-                )
-
-                if value:
-                    return clean_text(value)
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# JSON-LD
-# ============================================================
-
-def get_json_ld_objects(page):
-
-    objects = []
-
-    try:
-
-        scripts = page.locator(
-            'script[type="application/ld+json"]'
-        )
-
-        count = scripts.count()
-
-        for i in range(count):
-
-            try:
-
-                raw = scripts.nth(i).inner_text(
-                    timeout=2000
-                )
-
-                if not raw:
-                    continue
-
-                parsed = json.loads(raw)
-
-                if isinstance(parsed, list):
-                    objects.extend(parsed)
-
-                else:
-                    objects.append(parsed)
-
-            except Exception:
-                continue
-
-    except Exception:
-        pass
-
-    return objects
-
-
-def find_product_jsonld(
-    objects,
-):
-
-    for obj in objects:
-
-        if not isinstance(obj, dict):
-            continue
-
-        obj_type = obj.get("@type")
-
-        if obj_type == "Product":
-            return obj
-
-        if isinstance(obj_type, list):
-            if "Product" in obj_type:
-                return obj
-
-    return None
-
-
-# ============================================================
-# EXTRACT DETAIL JSON-LD
-# ============================================================
-
-def extract_jsonld_data(page):
-
-    result = {}
-
-    objects = get_json_ld_objects(page)
-
-    product = find_product_jsonld(objects)
-
-    if not product:
-        return result
-
-    # --------------------------------------------------------
-    # Name
-    # --------------------------------------------------------
-
-    if product.get("name"):
-        result["title"] = clean_text(
-            product.get("name")
-        )
-
-    # --------------------------------------------------------
-    # Brand
-    # --------------------------------------------------------
-
-    brand = product.get("brand")
-
-    if isinstance(brand, dict):
-        brand = brand.get("name")
-
-    if brand:
-        result["brand"] = clean_text(
-            brand
-        )
-
-    # --------------------------------------------------------
-    # Image
-    # --------------------------------------------------------
-
-    image = product.get("image")
-
-    if isinstance(image, list):
-        image = image[0] if image else None
-
-    if image:
-        result["image"] = normalize_url(
-            image
-        )
-
-    # --------------------------------------------------------
-    # Rating
-    # --------------------------------------------------------
-
-    aggregate = product.get(
-        "aggregateRating"
-    )
-
-    if isinstance(aggregate, dict):
-
-        rating = aggregate.get(
-            "ratingValue"
-        )
-
-        review_count = aggregate.get(
-            "reviewCount"
-        )
-
-        if rating is not None:
-            result["rating"] = parse_rating(
-                rating
-            )
-
-        if review_count is not None:
-            result["review_count"] = parse_review_count(
-                review_count
-            )
-
-    # --------------------------------------------------------
-    # Offers
-    # --------------------------------------------------------
-
-    offers = product.get("offers")
-
-    if isinstance(offers, list):
-        offers = offers[0] if offers else None
-
-    if isinstance(offers, dict):
-
-        price = offers.get("price")
-
-        currency = offers.get(
-            "priceCurrency"
-        )
-
-        availability = offers.get(
-            "availability"
-        )
-
-        if price is not None:
-            result["price"] = parse_number(
-                price
-            )
-
-        if currency:
-            result["currency"] = currency
-
-        if availability:
-
-            if "OutOfStock" in availability:
-                result["availability"] = "Out of Stock"
-                result["in_stock"] = False
-
-            elif "InStock" in availability:
-                result["availability"] = "In Stock"
-                result["in_stock"] = True
-
-    return result
-
-
-# ============================================================
-# DETAIL PAGE - PRICE
-# ============================================================
-
-def detail_price(page):
-
-    selectors = [
-        '[data-qa-locator="product-price"]',
-        '[class*="pdp-price"]',
-        '[class*="price"]',
-        '[class*="Price"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-
-            locator = page.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 15)):
-
-                text = clean_text(
-                    locator.nth(i).inner_text(
-                        timeout=1500
-                    )
-                )
-
-                if not text:
-                    continue
-
-                value = parse_number(text)
-
-                if value is not None:
-                    return value
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - ORIGINAL PRICE
-# ============================================================
-
-def detail_original_price(page):
-
-    selectors = [
-        "del",
-        "s",
-        '[class*="original"]',
-        '[class*="Original"]',
-        '[class*="origin"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-
-            locator = page.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 10)):
-
-                text = clean_text(
-                    locator.nth(i).inner_text(
-                        timeout=1500
-                    )
-                )
-
-                value = parse_number(text)
-
-                if value:
-                    return value
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - RATING
-# ============================================================
-
-def detail_rating(page):
-
-    selectors = [
-        '[data-qa-locator*="rating"]',
-        '[class*="rating"]',
-        '[class*="Rating"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-
-            locator = page.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 15)):
-
-                text = clean_text(
-                    locator.nth(i).inner_text(
-                        timeout=1500
-                    )
-                )
-
-                if not text:
-                    continue
-
-                rating = parse_rating(text)
-
-                if rating is not None:
-                    return rating
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - REVIEW COUNT
-# ============================================================
-
-def detail_review_count(page):
-
-    text = safe_body_text(page)
-
-    if not text:
-        return None
-
-    patterns = [
-        r"([\d,.]+\s*[km]?)\s*Ratings?",
-        r"([\d,.]+\s*[km]?)\s*Reviews?",
-        r"([\d,.]+\s*[km]?)\s*ratings?",
-        r"([\d,.]+\s*[km]?)\s*reviews?",
-    ]
-
-    for pattern in patterns:
-
-        match = re.search(
-            pattern,
-            text,
-            re.IGNORECASE,
-        )
-
-        if match:
-
-            return parse_review_count(
-                match.group(1)
-            )
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - SELLER
-# ============================================================
-
-def detail_seller(page):
-
-    selectors = [
-        '[data-qa-locator="shop-name"]',
-        '[data-qa-locator*="shop"]',
-        '[class*="shop-name"]',
-        '[class*="shopName"]',
-        '[class*="seller-name"]',
-        '[class*="sellerName"]',
-        '[class*="seller"]',
-        '[class*="Seller"]',
-    ]
-
-    value = get_first_text(
-        page,
-        selectors,
-        minimum_length=2,
-    )
-
-    if value:
-        return value
-
-    # Try links that look like shop links.
-    try:
-
-        links = page.locator("a")
-
-        count = links.count()
-
-        for i in range(min(count, 200)):
-
-            href = links.nth(i).get_attribute(
-                "href"
-            )
-
-            if not href:
-                continue
-
-            text = clean_text(
-                links.nth(i).inner_text(
-                    timeout=1000
-                )
-            )
-
-            if not text:
-                continue
-
-            href_lower = href.lower()
-
-            if (
-                "/shop/" in href_lower
-                or "/shopview/" in href_lower
-                or "/store/" in href_lower
-            ):
-                return text
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - SELLER RATING
-# ============================================================
-
-def detail_seller_rating(page):
-
-    selectors = [
-        '[data-qa-locator*="seller-rating"]',
-        '[class*="seller-rating"]',
-        '[class*="sellerRating"]',
-        '[class*="rating"]',
-    ]
-
-    for selector in selectors:
-
-        try:
-
-            locator = page.locator(selector)
-
-            count = locator.count()
-
-            for i in range(min(count, 20)):
-
-                text = clean_text(
-                    locator.nth(i).inner_text(
-                        timeout=1500
-                    )
-                )
-
-                if not text:
-                    continue
-
-                # Seller ratings are often percentages.
-                percentage = re.search(
-                    r"(\d+(?:\.\d+)?)\s*%",
-                    text,
-                )
-
-                if percentage:
-
-                    value = float(
-                        percentage.group(1)
-                    )
-
-                    if 0 <= value <= 100:
-                        return value
-
-        except Exception:
-            continue
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - BRAND
-# ============================================================
-
-def detail_brand(page):
-
-    selectors = [
-        '[data-qa-locator="product-brand"]',
-        '[data-qa-locator*="brand"]',
-        '[class*="brand"]',
-        '[class*="Brand"]',
-    ]
-
-    return get_first_text(
-        page,
-        selectors,
-        minimum_length=2,
-    )
-
-
-# ============================================================
-# DETAIL PAGE - IMAGE
-# ============================================================
-
-def detail_image(page):
-
-    meta_image = extract_meta_content(
-        page,
-        [
-            'meta[property="og:image"]',
-            'meta[name="twitter:image"]',
-        ],
-    )
-
-    if meta_image:
-        return normalize_url(meta_image)
-
-    try:
-
-        images = page.locator("img")
-
-        count = images.count()
-
-        for i in range(min(count, 100)):
-
-            image = images.nth(i)
-
-            alt = clean_text(
-                image.get_attribute("alt")
-            )
-
-            src = get_first_attribute(
-                image,
-                [
-                    "src",
-                    "data-src",
-                    "data-original",
-                ],
-            )
-
-            if not src:
-                continue
-
-            if (
-                alt
-                and len(alt) > 5
-            ):
-                return normalize_url(src)
-
-    except Exception:
-        pass
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - SHIPPING
-# ============================================================
-
-def detail_shipping(page):
-
-    text = safe_body_text(page)
-
-    if not text:
-        return None
-
-    patterns = [
-        r"Free Shipping",
-        r"Free Delivery",
-        r"Shipping Fee",
-        r"Delivery Fee",
-    ]
-
-    for pattern in patterns:
-
-        match = re.search(
-            pattern,
-            text,
-            re.IGNORECASE,
-        )
-
-        if match:
-
-            start = max(
-                0,
-                match.start() - 20,
-            )
-
-            end = min(
-                len(text),
-                match.end() + 100,
-            )
-
-            result = clean_text(
-                text[start:end]
-            )
-
-            if result:
-                return result
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - DELIVERY
-# ============================================================
-
-def detail_delivery(page):
-
-    text = safe_body_text(page)
-
-    if not text:
-        return None
-
-    patterns = [
-        r"Delivery.{0,120}",
-        r"Deliver.{0,120}",
-        r"Arrives.{0,120}",
-        r"Estimated Delivery.{0,120}",
-    ]
-
-    for pattern in patterns:
-
-        match = re.search(
-            pattern,
-            text,
-            re.IGNORECASE,
-        )
-
-        if match:
-
-            result = clean_text(
-                match.group(0)
-            )
-
-            if (
-                result
-                and len(result) < 180
-            ):
-                return result
-
-    return None
-
-
-# ============================================================
-# DETAIL PAGE - STOCK
-# ============================================================
-
-def detail_stock(page):
-
-    text = normalize_text(
-        safe_body_text(page)
-    )
-
-    out_of_stock = [
-        "out of stock",
-        "sold out",
-        "currently unavailable",
-        "unavailable",
-    ]
-
-    for phrase in out_of_stock:
-
-        if phrase in text:
-
-            return {
-                "availability": "Out of Stock",
-                "in_stock": False,
-            }
-
-    # Check visible purchase buttons.
-    try:
-
-        buttons = page.locator(
-            "button"
-        )
-
-        count = buttons.count()
-
-        for i in range(min(count, 50)):
-
-            button_text = normalize_text(
-                buttons.nth(i).inner_text(
-                    timeout=1000
-                )
-            )
-
-            if (
-                "add to cart" in button_text
-                or "buy now" in button_text
-            ):
-
-                return {
-                    "availability": "In Stock",
-                    "in_stock": True,
-                }
-
-    except Exception:
-        pass
-
-    return {
-        "availability": "Unknown",
-        "in_stock": None,
-    }
-
-
-# ============================================================
-# REVIEWS (author, rating, stars, date, text, images)
-# ============================================================
 
 def format_rating_stars(rating):
-
     if rating is None:
         return None
-
     try:
-        rating = max(
-            0,
-            min(5, int(round(float(rating)))),
-        )
-
+        rating = max(0, min(5, int(round(float(rating)))))
     except (TypeError, ValueError):
         return None
-
     return "★" * rating + "☆" * (5 - rating)
 
 
-def clean_review_images(values):
-
-    images = []
-
-    for value in values or []:
-
-        if isinstance(value, dict):
-            value = (
-                value.get("url")
-                or value.get("src")
-                or value.get("image")
-                or value.get("original")
-            )
-
-        if not value:
-            continue
-
-        url = normalize_url(
-            clean_text(value)
-        )
-
-        if (
-            url
-            and url.startswith("http")
-            and url not in images
-        ):
-            images.append(url)
-
-    return images[:10]
+def discount_text(price, original, raw=None):
+    if price is not None and original is not None and original > price > 0:
+        return f"-{round((original - price) / original * 100)}%"
+    if raw:
+        match = re.search(r"(\d+)\s*%", str(raw))
+        if match:
+            return f"-{match.group(1)}%"
+    return None
 
 
-def make_review(
-    author,
-    rating,
-    date,
-    text,
-    images,
-):
-
-    author = clean_text(author)
-
-    if author:
-        author = re.sub(
-            r"^by\s+",
-            "",
-            author,
-            flags=re.IGNORECASE,
-        ).strip() or None
-
-    text = clean_text(text)
-    date = clean_text(date)
-
-    rating = parse_rating(rating)
-
-    if rating is not None and float(rating).is_integer():
-        rating = int(rating)
-
-    images = clean_review_images(images)
-
-    if not author and not text and not images:
-        return None
-
-    return {
-        "author": author,
-        "rating": rating,
-        "rating_stars": format_rating_stars(rating),
-        "date": date,
-        "text": text,
-        "images": images,
-    }
+def stock_from(value, price):
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "in stock", "instock"):
+            value = True
+        elif low in ("false", "0", "no", "out of stock", "outofstock"):
+            value = False
+    if value is True:
+        return "In Stock", True
+    if value is False:
+        return "Out of Stock", False
+    if price is not None:
+        return "In Stock", True
+    return "Unknown", None
 
 
-def merge_reviews(*review_lists):
-
-    merged = []
-    seen = set()
-
-    for review_list in review_lists:
-
-        for review in review_list:
-
-            if not review:
-                continue
-
-            key = (
-                (review.get("author") or "").casefold(),
-                (review.get("date") or "").casefold(),
-                (review.get("text") or "").casefold(),
-            )
-
-            if key in seen:
-                continue
-
-            seen.add(key)
-            merged.append(review)
-
-            if len(merged) >= MAX_REVIEWS:
-                return merged
-
-    return merged
+def empty_product():
+    return {"title": None, "price": None, "original_price": None, "discount": None, "currency": "PKR",
+            "availability": "Unknown", "in_stock": None, "seller": None, "seller_rating": None,
+            "rating": None, "review_count": None, "image": None, "product_url": None, "product_id": None,
+            "brand": None, "shipping": None, "delivery": None, "reviews": []}
 
 
-REVIEW_FETCH_SCRIPT = """
-async ({itemId, pageNo, pageSize}) => {
-  const url = `/pdp/review/getReviewList?itemId=${itemId}&pageSize=${pageSize}&filter=0&sort=0&pageNo=${pageNo}`;
+# ============================================================
+# SEARCH: Daraz JSON endpoint (primary)
+# ============================================================
+
+AJAX_FETCH_JS = """
+async (url) => {
   try {
-    const response = await fetch(url, {
-      credentials: 'include',
-      headers: {'accept': 'application/json, text/plain, */*'}
-    });
-    const raw = await response.text();
-    try { return JSON.parse(raw); } catch (e) { return null; }
-  } catch (e) {
-    return null;
-  }
+    const r = await fetch(url, {credentials: 'include', headers: {'accept': 'application/json, text/plain, */*', 'x-requested-with': 'XMLHttpRequest'}});
+    const t = await r.text();
+    try { return {status: r.status, json: JSON.parse(t)}; }
+    catch (e) { return {status: r.status, json: null, head: t.slice(0, 400)}; }
+  } catch (e) { return {status: 0, json: null, head: String(e)}; }
 }
 """
 
 
-def fetch_reviews_api(
-    page,
-    product_id,
-):
-    """Primary method: Daraz's own review endpoint, called from the product page."""
-
-    reviews = []
-
-    if not product_id:
-        return reviews
-
-    page_no = 1
-
-    while (
-        len(reviews) < MAX_REVIEWS
-        and page_no <= MAX_REVIEW_PAGES
-    ):
-
-        try:
-            data = page.evaluate(
-                REVIEW_FETCH_SCRIPT,
-                {
-                    "itemId": product_id,
-                    "pageNo": page_no,
-                    "pageSize": REVIEW_PAGE_SIZE,
-                },
-            )
-
-        except Exception as e:
-            print(
-                "  Review API failed:",
-                repr(e),
-            )
-            break
-
-        model = (
-            data.get("model")
-            if isinstance(data, dict)
-            else None
-        )
-
-        if not isinstance(model, dict):
-            break
-
-        items = model.get("items") or []
-
-        if not items:
-            break
-
-        for item in items:
-
-            if not isinstance(item, dict):
-                continue
-
-            images = (
-                item.get("images")
-                or item.get("reviewImages")
-                or []
-            )
-
-            if isinstance(images, (str, dict)):
-                images = [images]
-
-            review = make_review(
-                item.get("buyerName")
-                or item.get("userName")
-                or item.get("nickName"),
-                item.get("rating")
-                or item.get("ratingValue"),
-                item.get("reviewTime")
-                or item.get("boughtDate"),
-                item.get("reviewContent")
-                or item.get("content"),
-                images,
-            )
-
-            if review:
-                reviews.append(review)
-
-        paging = model.get("paging") or {}
-
-        total_pages = parse_number(
-            paging.get("totalPages")
-        )
-
-        if total_pages and page_no >= total_pages:
-            break
-
-        page_no += 1
-
-    return merge_reviews(reviews)
+def list_items(data):
+    if not isinstance(data, dict):
+        return []
+    mods = data.get("mods")
+    items = (mods.get("listItems") if isinstance(mods, dict) else None) or data.get("listItems") or []
+    return [i for i in items if isinstance(i, dict)]
 
 
-REVIEW_DOM_SCRIPT = r"""
+def product_from_item(item):
+    title = clean_text(item.get("name") or item.get("title"))
+    if not title:
+        return None
+    p = empty_product()
+    url = normalize_url(item.get("itemUrl") or item.get("productUrl") or item.get("url"))
+    if url:
+        url = url.split("?")[0]
+    price = parse_number(item.get("price") if item.get("price") not in (None, "") else item.get("priceShow"))
+    original = parse_number(item.get("originalPrice") if item.get("originalPrice") not in (None, "")
+                            else item.get("originalPriceShow"))
+    if original is not None and (price is None or original <= price):
+        original = None
+    p.update(title=title, price=price, original_price=original,
+             discount=discount_text(price, original, item.get("discount")),
+             seller=clean_text(item.get("sellerName")), brand=clean_text(item.get("brandName")),
+             rating=parse_rating(item.get("ratingScore")), review_count=parse_review_count(item.get("review")),
+             image=normalize_url(item.get("image")), product_url=url,
+             product_id=str(item.get("itemId") or extract_product_id(url) or "") or None)
+    p["availability"], p["in_stock"] = stock_from(item.get("inStock"), price)
+    return p
+
+
+async def ajax_search_page(keyword, number):
+    page = await get_session()
+    url = f"{DARAZ_BASE_URL}/catalog/?ajax=true&q={quote(keyword)}&page={number}"
+    try:
+        res = await page.evaluate(AJAX_FETCH_JS, url)
+    except Exception as exc:
+        log.warning("ajax search failed: %s", exc)
+        return None, []
+    data = (res or {}).get("json")
+    if not isinstance(data, dict) or not list_items(data):
+        head = ((res or {}).get("head") or "").lower()
+        if any(m in head for m in BOT_MARKERS):
+            log.warning("Daraz returned a bot-check page (status %s)", (res or {}).get("status"))
+        else:
+            log.info("ajax page %s: no items (status %s)", number, (res or {}).get("status"))
+        return None, []
+    return data, list_items(data)
+
+
+# ============================================================
+# SEARCH: rendered cards (fallback, ONE browser call)
+# ============================================================
+
+DOM_CARDS_JS = r"""
 () => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-  const dateRe = /\b\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b/;
-  const urlFromStyle = s => { const m = (s || '').match(/url\(["']?(.*?)["']?\)/i); return m ? m[1] : null; };
-  const junk = l => /^(verified purchase|helpful|report|seller response|reply|like|\d+)$/i.test(l);
+  const first = (root, sels) => { for (const s of sels) { for (const el of root.querySelectorAll(s)) { const t = clean(el.innerText); if (t) return t; } } return null; };
+  let cards = [...document.querySelectorAll('[data-qa-locator="product-item"]')];
+  if (!cards.length) cards = [...document.querySelectorAll('div[class*="product"], div[class*="Product"]')].filter(c => c.querySelector('a[href*="/products/"]'));
+  cards = cards.filter(c => !cards.some(o => o !== c && c.contains(o)));
+  return cards.map(card => {
+    const link = card.querySelector('a[href*="/products/"]');
+    const img = [...card.querySelectorAll('img')].map(i => i.getAttribute('src') || i.getAttribute('data-src') || i.getAttribute('data-original') || '').find(Boolean);
+    let title = first(card, ['[data-qa-locator="product-title"]', '[data-qa-locator="product-item-title"]', '[class*="title"]', 'h1,h2,h3,h4']);
+    if (!title && link) title = clean(link.getAttribute('title') || link.innerText);
+    return {
+      title, url: link ? link.getAttribute('href') : null, image: img || null,
+      price: first(card, ['[data-qa-locator="product-price"]', '[class*="price"]']),
+      original: first(card, ['[data-qa-locator="product-original-price"]', 'del', 's', '[class*="origin"]']),
+      discount: first(card, ['[data-qa-locator="product-discount"]', '[class*="discount"]']),
+      rating: first(card, ['[data-qa-locator="product-rating"]', '[class*="rating"]']),
+      seller: first(card, ['[data-qa-locator="shop-name"]', '[class*="shop-name"]', '[class*="seller"]']),
+      brand: first(card, ['[data-qa-locator="product-brand"]', '[class*="brand"]']),
+      text: clean(card.innerText)
+    };
+  });
+}
+"""
 
-  let items = [...document.querySelectorAll('.mod-reviews .item')];
-  if (!items.length) items = [...document.querySelectorAll('[class*="review-item"], [class*="review-card"]')];
-  items = items.filter(el => !items.some(o => o !== el && el.contains(o)));
 
+def product_from_dom(d):
+    title = clean_text(d.get("title"))
+    if not title:
+        return None
+    p = empty_product()
+    url = normalize_url(d.get("url"))
+    if url:
+        url = url.split("?")[0]
+    text = d.get("text") or ""
+    price = parse_number(d.get("price")) if d.get("price") and re.search(r"Rs|₨", d["price"]) else None
+    if price is None:
+        m = re.search(r"(?:Rs\.?|₨)\s*([\d,]+(?:\.\d+)?)", text, re.I)
+        price = parse_number(m.group(1)) if m else None
+    original = parse_number(d.get("original"))
+    if original is not None and (price is None or original <= price):
+        original = None
+    review_count = None
+    for pattern in (r"([\d,.]+\s*[km]?)\s*Ratings?", r"([\d,.]+\s*[km]?)\s*Reviews?"):
+        m = re.search(pattern, text, re.I)
+        if m:
+            review_count = parse_review_count(m.group(1))
+            break
+    shipping = re.search(r"Free (?:Shipping|Delivery)", text, re.I)
+    p.update(title=title, price=price, original_price=original,
+             discount=discount_text(price, original, d.get("discount")),
+             seller=clean_text(d.get("seller")), brand=clean_text(d.get("brand")),
+             rating=parse_rating(d.get("rating")), review_count=review_count,
+             image=normalize_url(d.get("image")), product_url=url, product_id=extract_product_id(url),
+             shipping=clean_text(shipping.group(0)) if shipping else None)
+    low = normalize_text(text)
+    if any(x in low for x in ("out of stock", "sold out", "currently unavailable")):
+        p["availability"], p["in_stock"] = "Out of Stock", False
+    else:
+        p["availability"], p["in_stock"] = stock_from(None, price)
+    return p
+
+
+async def dom_search(keyword):
+    url = f"{DARAZ_BASE_URL}/catalog/?q={quote(keyword)}"
+    async with STATE["page_sem"]:
+        page = await STATE["context"].new_page()
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
+            try:
+                await page.wait_for_selector('[data-qa-locator="product-item"], a[href*="/products/"]',
+                                             timeout=8000, state="attached")
+            except Exception:
+                log.warning("DOM fallback: no product cards appeared for '%s'", keyword)
+                return []
+            for _ in range(3):
+                await page.mouse.wheel(0, 1400)
+                await page.wait_for_timeout(350)
+            rows = await page.evaluate(DOM_CARDS_JS)
+        except Exception as exc:
+            log.warning("DOM fallback failed: %s", exc)
+            return []
+        finally:
+            await page.close()
+    return [p for p in (product_from_dom(r) for r in rows or []) if p]
+
+
+# ============================================================
+# SEARCH: orchestration + relevance filter
+# ============================================================
+
+async def search_products_raw(keyword, limit):
+    strict, loose, seen = [], [], set()
+
+    def absorb(products):
+        new = 0
+        for p in products:
+            key = p.get("product_id") or p.get("product_url") or normalize_text(p.get("title"))
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            new += 1
+            if text_matches_keyword(p["title"], keyword):
+                strict.append(p)
+            elif text_matches_keyword(f"{p['title']} {p.get('brand') or ''}", keyword):
+                loose.append(p)
+        return new
+
+    data, items = await ajax_search_page(keyword, 1)
+    if data is None:
+        log.info("search '%s': using rendered-card fallback", keyword)
+        absorb(await dom_search(keyword))
+    else:
+        absorb([p for p in (product_from_item(i) for i in items) if p])
+        main = data.get("mainInfo") if isinstance(data.get("mainInfo"), dict) else {}
+        total = parse_number(main.get("totalResults"))
+        page_size = parse_number(main.get("pageSize")) or len(items) or 40
+        total_pages = min(MAX_SEARCH_PAGES, math.ceil(total / page_size)) if total else MAX_SEARCH_PAGES
+        next_page = 2
+        while next_page <= total_pages and len(strict) < limit:
+            wave = list(range(next_page, min(next_page + SEARCH_WAVE, total_pages + 1)))
+            before = len(strict)
+            results = await asyncio.gather(*[ajax_search_page(keyword, n) for n in wave])
+            new = 0
+            for d, its in results:
+                if d is not None:
+                    new += absorb([p for p in (product_from_item(i) for i in its) if p])
+            if not new:
+                break
+            if strict and len(strict) == before:
+                break
+            next_page += len(wave)
+
+    log.info("search '%s': %d matching, %d brand-only matches", keyword, len(strict), len(loose))
+    return (strict or loose)[:limit]
+
+
+# ============================================================
+# REVIEWS
+# ============================================================
+
+def clean_review_images(values):
+    images = []
+    for value in values or []:
+        if isinstance(value, dict):
+            value = value.get("url") or value.get("src") or value.get("image") or value.get("original")
+        if not value:
+            continue
+        url = normalize_url(clean_text(value))
+        if url and url.startswith("http") and url not in images:
+            images.append(url)
+    return images[:10]
+
+
+def make_review(author, rating, date, text, images):
+    author = clean_text(author)
+    if author:
+        author = re.sub(r"^by\s+", "", author, flags=re.IGNORECASE).strip() or None
+    text, date = clean_text(text), clean_text(date)
+    rating = parse_rating(rating)
+    if rating is not None and float(rating).is_integer():
+        rating = int(rating)
+    images = clean_review_images(images)
+    if not text and not images and rating is None:
+        return None
+    if not author and not text and not images:
+        return None
+    return {"author": author, "rating": rating, "rating_stars": format_rating_stars(rating),
+            "date": date, "text": text, "images": images}
+
+
+def merge_reviews(*review_lists, limit=MAX_REVIEWS):
+    merged, seen = [], set()
+    for review_list in review_lists:
+        for review in review_list:
+            if not review:
+                continue
+            key = ((review.get("author") or "").casefold(), (review.get("date") or "").casefold(),
+                   (review.get("text") or "").casefold())
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(review)
+            if len(merged) >= limit:
+                return merged
+    return merged
+
+
+def _looks_like_review(d):
+    return isinstance(d, dict) and any(k in d for k in ("reviewContent", "buyerName", "reviewTime", "reviewRateId"))
+
+
+def find_review_items(node, depth=0):
+    """Find the list of review dicts anywhere in the JSON (survives layout changes)."""
+    if depth > 6:
+        return []
+    if isinstance(node, list):
+        if node and any(_looks_like_review(i) for i in node):
+            return [i for i in node if isinstance(i, dict)]
+        for v in node[:5]:
+            found = find_review_items(v, depth + 1)
+            if found:
+                return found
+    elif isinstance(node, dict):
+        items = node.get("items")
+        if isinstance(items, list) and items and any(_looks_like_review(i) for i in items):
+            return [i for i in items if isinstance(i, dict)]
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                found = find_review_items(v, depth + 1)
+                if found:
+                    return found
+    return []
+
+
+def find_key(node, key, depth=0):
+    if depth > 6:
+        return None
+    if isinstance(node, dict):
+        if isinstance(node.get(key), dict):
+            return node[key]
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                found = find_key(v, key, depth + 1)
+                if found:
+                    return found
+    elif isinstance(node, list):
+        for v in node[:5]:
+            found = find_key(v, key, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def reviews_from_items(items):
+    out = []
+    for item in items or []:
+        images = item.get("images") or item.get("reviewImages") or item.get("reviewImageList") or []
+        if isinstance(images, (str, dict)):
+            images = [images]
+        rating = item.get("rating")
+        if rating is None:
+            rating = item.get("ratingValue")
+        review = make_review(
+            item.get("buyerName") or item.get("userName") or item.get("nickName") or item.get("authorName"),
+            rating,
+            item.get("reviewTime") or item.get("boughtDate") or item.get("date"),
+            item.get("reviewContent") or item.get("content") or item.get("reviewTitle"),
+            images)
+        if review:
+            out.append(review)
+    return out
+
+
+async def review_page(page, product_id, page_no, size):
+    """One review API call. Returns (items, paging, error).
+    items is None when the API could not be read (blocked/non-JSON); [] means 'no reviews'."""
+    url = f"/pdp/review/getReviewList?itemId={product_id}&pageSize={size}&filter=0&sort=0&pageNo={page_no}"
+    err = "error"
+    async with STATE["review_sem"]:
+        for attempt in range(2):
+            try:
+                res = await page.evaluate(AJAX_FETCH_JS, url)
+            except Exception as exc:
+                err = f"evaluate: {exc}"[:120]
+                res = None
+            data = (res or {}).get("json")
+            if isinstance(data, (dict, list)):
+                return find_review_items(data), (find_key(data, "paging") or {}), None
+            head = ((res or {}).get("head") or "").lower()
+            err = "blocked" if any(m in head for m in BOT_MARKERS) else f"non-json status {(res or {}).get('status')}"
+            await asyncio.sleep(0.5 * (attempt + 1))
+    return None, {}, err
+
+
+async def fetch_reviews_api(page, product_id, limit):
+    """Returns (reviews | None, status). None = API unusable (caller should fall back)."""
+    if not product_id:
+        return [], "no_id"
+    size = max(5, min(REVIEW_PAGE_SIZE, limit))
+    items, paging, err = await review_page(page, product_id, 1, size)
+    if items is None:
+        return None, err
+    reviews = reviews_from_items(items)
+    got = len(items)
+    total_pages = parse_number(paging.get("totalPages")) or 1
+    if got and len(reviews) < limit and total_pages > 1:
+        needed = math.ceil(limit / got)
+        pages = list(range(2, min(int(total_pages), needed, MAX_REVIEW_PAGES) + 1))
+        results = await asyncio.gather(*[review_page(page, product_id, n, size) for n in pages])
+        for its, _, _ in results:
+            if its:
+                reviews.extend(reviews_from_items(its))
+    return merge_reviews(reviews, limit=limit), "api"
+
+
+REVIEW_DOM_JS = r"""
+() => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   const out = [];
-  for (const item of items) {
-    const lines = (item.innerText || '').split(/\n+/).map(clean).filter(Boolean);
-
-    // rating: filled stars come first, so count images sharing the first image's src
+  const nodes = document.querySelectorAll('.mod-reviews .item, [class*="review-item"], [class*="ReviewItem"]');
+  for (const it of nodes) {
+    const content = it.querySelector('.item-content .content, .content, [class*="content"]');
+    const author = it.querySelector('.middle span, [class*="author"], [class*="buyer"], [class*="user"]');
+    const date = it.querySelector('.top .title.right, .title.right, [class*="date"], [class*="time"]');
+    const starImgs = [...it.querySelectorAll('.container-star img, .star-list img, [class*="star"] img')];
     let rating = null;
-    const starImgs = [...item.querySelectorAll('.container-star img, img.star, [class*="star"] img')];
-    if (starImgs.length) {
-      const srcs = starImgs.map(i => i.currentSrc || i.src || '');
-      const distinct = new Set(srcs);
-      rating = distinct.size > 1 ? srcs.filter(s => s === srcs[0]).length : Math.min(5, srcs.length);
-    }
-
-    let author = null;
-    for (const l of lines) { const m = l.match(/^by\s+(.+)$/i); if (m) { author = m[1]; break; } }
-    if (!author) {
-      const el = item.querySelector('[class*="name"], [class*="author"]');
-      if (el) author = clean(el.innerText);
-    }
-
-    let date = null;
-    for (const l of lines) { const m = l.match(dateRe); if (m) { date = m[0]; break; } }
-
-    const contentEl = item.querySelector('.content, [class*="review-content"]');
-    let text = contentEl ? clean(contentEl.innerText) : null;
-    if (!text) {
-      const candidates = lines.filter(l => !/^by\s+/i.test(l) && !dateRe.test(l) && !junk(l) && !/^[A-Za-z ]+:\s/.test(l));
-      candidates.sort((a, b) => b.length - a.length);
-      text = candidates.length ? candidates[0] : null;
-    }
-
-    const images = [];
-    for (const el of item.querySelectorAll('[class*="review-image"], [class*="review-image"] *')) {
-      const bg = urlFromStyle(el.getAttribute('style'));
-      if (bg) images.push(bg);
-      if (el.tagName === 'IMG') {
-        const s = el.currentSrc || el.src || el.getAttribute('data-src');
-        if (s) images.push(s);
-      }
-    }
-
-    out.push({author, rating, date, text, images});
+    if (starImgs.length === 5) rating = starImgs.filter(i => (i.getAttribute('src') || '').includes('TB19ZvEgfDH8KJjy1XcXXcpdXXa')).length;
+    const imgs = [...it.querySelectorAll('.review-image img, .review-images img, [class*="review-image"] img')].map(i => i.getAttribute('src') || i.getAttribute('data-src') || '').filter(Boolean);
+    out.push({author: author ? clean(author.innerText) : null, date: date ? clean(date.innerText) : null,
+              text: content ? clean(content.innerText) : null, rating, images: imgs});
   }
   return out;
 }
 """
 
 
-def fetch_reviews_dom(page):
-    """Fallback: read the rendered 'Ratings & Reviews' section."""
-
-    try:
-
-        for _ in range(10):
-            page.mouse.wheel(0, 900)
-            page.wait_for_timeout(500)
-
-        page.wait_for_timeout(1000)
-
-        data = page.evaluate(REVIEW_DOM_SCRIPT)
-
-    except Exception as e:
-        print(
-            "  Review DOM failed:",
-            repr(e),
-        )
-        return []
-
-    reviews = []
-
-    for item in data or []:
-
-        review = make_review(
-            item.get("author"),
-            item.get("rating"),
-            item.get("date"),
-            item.get("text"),
-            item.get("images"),
-        )
-
-        if review:
-            reviews.append(review)
-
-    return merge_reviews(reviews)
-
-
-def extract_reviews(
-    page,
-    product_id,
-):
-
-    reviews = fetch_reviews_api(
-        page,
-        product_id,
-    )
-
-    if not reviews:
-        reviews = fetch_reviews_dom(page)
-
-    print(
-        "  Reviews extracted:",
-        len(reviews),
-    )
-
-    return reviews
-
-
-# ============================================================
-# DETAIL PAGE ENRICHMENT
-# ============================================================
-
-def enrich_product(
-    page,
-    product,
-):
-
-    url = product.get("product_url")
-
+async def reviews_via_product_page(product, limit):
+    """Last resort: open the product page, use its own review request / DOM."""
+    url, pid = product.get("product_url"), product.get("product_id")
     if not url:
-        return product
-
-    try:
-
-        print(
-            "  Enriching:",
-            product.get("title", "")[:70],
-        )
-
-        response = page.goto(
-            url,
-            wait_until="domcontentloaded",
-            timeout=DETAIL_TIMEOUT,
-        )
-
-        if response:
-            print(
-                "  Detail HTTP:",
-                response.status,
-            )
-
-        # Give Daraz JavaScript time to render.
-        page.wait_for_timeout(2500)
-
-        # ----------------------------------------------------
-        # JSON-LD
-        # ----------------------------------------------------
-
-        jsonld = extract_jsonld_data(page)
-
-        # Only overwrite when real data was found.
-        for key, value in jsonld.items():
-
-            if value is not None:
-                product[key] = value
-
-        # ----------------------------------------------------
-        # Meta title
-        # ----------------------------------------------------
-
-        if not product.get("title"):
-
-            title = extract_meta_content(
-                page,
-                [
-                    'meta[property="og:title"]',
-                    'meta[name="twitter:title"]',
-                ],
-            )
-
-            if title:
-                product["title"] = title
-
-        # ----------------------------------------------------
-        # Price
-        # ----------------------------------------------------
-
-        value = detail_price(page)
-
-        if value is not None:
-            product["price"] = value
-
-        # ----------------------------------------------------
-        # Original price
-        # ----------------------------------------------------
-
-        value = detail_original_price(page)
-
-        if value is not None:
-            product["original_price"] = value
-
-        # ----------------------------------------------------
-        # Calculate discount ONLY from real prices
-        # ----------------------------------------------------
-
-        if (
-            product.get("price") is not None
-            and product.get("original_price") is not None
-            and product["original_price"] > product["price"]
-        ):
-
-            discount_value = (
-                (
-                    product["original_price"]
-                    - product["price"]
-                )
-                / product["original_price"]
-            ) * 100
-
-            product["discount"] = (
-                f"-{round(discount_value)}%"
-            )
-
-        # ----------------------------------------------------
-        # Rating
-        # ----------------------------------------------------
-
-        value = detail_rating(page)
-
-        if value is not None:
-            product["rating"] = value
-
-        # ----------------------------------------------------
-        # Reviews count
-        # ----------------------------------------------------
-
-        value = detail_review_count(page)
-
-        if value is not None:
-            product["review_count"] = value
-
-        # ----------------------------------------------------
-        # Seller
-        # ----------------------------------------------------
-
-        value = detail_seller(page)
-
-        if value:
-            product["seller"] = value
-
-        # ----------------------------------------------------
-        # Seller rating
-        # ----------------------------------------------------
-
-        value = detail_seller_rating(page)
-
-        if value is not None:
-            product["seller_rating"] = value
-
-        # ----------------------------------------------------
-        # Brand
-        # ----------------------------------------------------
-
-        value = detail_brand(page)
-
-        if value:
-            product["brand"] = value
-
-        # ----------------------------------------------------
-        # Image
-        # ----------------------------------------------------
-
-        value = detail_image(page)
-
-        if value:
-            product["image"] = value
-
-        # ----------------------------------------------------
-        # Shipping
-        # ----------------------------------------------------
-
-        value = detail_shipping(page)
-
-        if value:
-            product["shipping"] = value
-
-        # ----------------------------------------------------
-        # Delivery
-        # ----------------------------------------------------
-
-        value = detail_delivery(page)
-
-        if value:
-            product["delivery"] = value
-
-        # ----------------------------------------------------
-        # Stock
-        # ----------------------------------------------------
-
-        stock = detail_stock(page)
-
-        if stock["availability"] != "Unknown":
-            product["availability"] = stock[
-                "availability"
-            ]
-
-        if stock["in_stock"] is not None:
-            product["in_stock"] = stock[
-                "in_stock"
-            ]
-
-        # ----------------------------------------------------
-        # Customer reviews (author, rating, stars, date,
-        # text, images)
-        # ----------------------------------------------------
-
-        if ENRICH_REVIEWS:
-
-            reviews = extract_reviews(
-                page,
-                product.get("product_id"),
-            )
-
-            if reviews:
-
-                product["reviews"] = reviews
-
-                if product.get("review_count") is None:
-                    product["review_count"] = len(
-                        reviews
-                    )
-
-    except PlaywrightTimeoutError:
-
-        print(
-            "  Detail timeout:",
-            url,
-        )
-
-    except Exception as e:
-
-        print(
-            "  Detail enrichment failed:",
-            repr(e),
-        )
-
-    return product
-
-
-# ============================================================
-# FIND SEARCH PRODUCT CARDS
-# ============================================================
-
-def find_product_cards(page):
-
-    selectors = [
-        '[data-qa-locator="product-item"]',
-        'div[data-qa-locator="product-item"]',
-        'div[class*="product"]',
-        'div[class*="Product"]',
-    ]
-
-    best_locator = None
-    best_count = 0
-
-    for selector in selectors:
-
+        return [], "no_url"
+    async with STATE["page_sem"]:
+        page = await STATE["context"].new_page()
+        captured = []
+
+        async def on_response(resp):
+            if "getReviewList" in resp.url:
+                try:
+                    captured.append(await resp.json())
+                except Exception:
+                    pass
+
+        page.on("response", on_response)
         try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
+            # 1) API from the product page (right referer + cookies)
+            reviews, status = await fetch_reviews_api(page, pid, limit)
+            if reviews:
+                return reviews, "product-page-api"
+            # 2) the page's own review request (it loads when the review block is scrolled into view)
+            for _ in range(6):
+                if captured:
+                    break
+                await page.mouse.wheel(0, 1600)
+                await page.wait_for_timeout(500)
+            await page.wait_for_timeout(300)
+            got = []
+            for data in captured:
+                got.extend(reviews_from_items(find_review_items(data)))
+            if got:
+                return merge_reviews(got, limit=limit), "product-page-xhr"
+            # 3) read rendered DOM
+            rows = await page.evaluate(REVIEW_DOM_JS)
+            dom = [make_review(r.get("author"), r.get("rating"), r.get("date"), r.get("text"), r.get("images"))
+                   for r in rows or []]
+            dom = merge_reviews(dom, limit=limit)
+            if dom:
+                return dom, "product-page-dom"
+            return [], f"none-found ({status})"
+        except Exception as exc:
+            log.warning("product-page reviews failed for %s: %s", url, exc)
+            return [], f"error: {exc}"[:120]
+        finally:
+            await page.close()
 
-            locator = page.locator(selector)
 
-            count = locator.count()
+async def collect_reviews(products, limit, dbg):
+    if not products:
+        return
+    # listing says "0 reviews" -> nothing to fetch
+    todo = [p for p in products if p.get("review_count") != 0 and p.get("product_id")]
+    for p in products:
+        if p not in todo:
+            dbg[p.get("product_id") or p.get("title")] = "skipped (0 reviews in listing)"
+    if not todo:
+        return
 
-            if count > best_count:
+    session = await get_session()
+    results = await asyncio.gather(*[fetch_reviews_api(session, p["product_id"], limit) for p in todo],
+                                   return_exceptions=True)
+    outcome = {}
+    for p, r in zip(todo, results):
+        outcome[p["product_id"]] = r if isinstance(r, tuple) else (None, f"exception: {r}")
 
-                best_count = count
-                best_locator = locator
+    failed = [p for p in todo if outcome[p["product_id"]][0] is None]
 
-        except Exception:
-            continue
+    # Stage 2: everything failed from the home page -> try API from a real product page
+    if failed and len(failed) == len(todo):
+        first_url = next((p["product_url"] for p in todo if p.get("product_url")), None)
+        if first_url:
+            async with STATE["page_sem"]:
+                tmp = await STATE["context"].new_page()
+                try:
+                    await tmp.goto(first_url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
+                    res2 = await asyncio.gather(*[fetch_reviews_api(tmp, p["product_id"], limit) for p in failed],
+                                                return_exceptions=True)
+                    for p, r in zip(failed, res2):
+                        if isinstance(r, tuple) and r[0] is not None:
+                            outcome[p["product_id"]] = (r[0], "api-from-product-page")
+                except Exception as exc:
+                    log.warning("stage-2 review retry failed: %s", exc)
+                finally:
+                    await tmp.close()
+            failed = [p for p in todo if outcome[p["product_id"]][0] is None]
 
-    if best_count > 0:
-        return best_locator
+    # Stage 3: per-product page fallback (only products whose API call failed; only if they should have reviews)
+    if failed:
+        log.info("reviews: API failed for %d products, using product pages", len(failed))
+        res3 = await asyncio.gather(*[reviews_via_product_page(p, limit) for p in failed],
+                                    return_exceptions=True)
+        for p, r in zip(failed, res3):
+            outcome[p["product_id"]] = r if isinstance(r, tuple) else ([], f"exception: {r}")
 
-    return None
+    got_any = 0
+    for p in todo:
+        reviews, status = outcome[p["product_id"]]
+        dbg[p["product_id"]] = f"{status}: {len(reviews or [])} reviews"
+        if reviews:
+            got_any += 1
+            p["reviews"] = reviews
+            if p.get("review_count") is None:
+                p["review_count"] = len(reviews)
+    log.info("reviews: %d/%d products have reviews", got_any, len(todo))
+
+
+# ============================================================
+# DETAIL PAGES (optional, details=true)
+# ============================================================
+
+DETAIL_JS = r"""
+() => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const out = {};
+  for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const d = JSON.parse(s.textContent);
+      for (const o of (Array.isArray(d) ? d : [d])) {
+        const t = o && o['@type'];
+        if (t === 'Product' || (Array.isArray(t) && t.includes('Product'))) out.ld = o;
+      }
+    } catch (e) {}
+  }
+  const q = sels => { for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { const t = clean(el.innerText); if (t && t.length >= 2) return t; } } return null; };
+  out.seller = q(['[data-qa-locator="shop-name"]', '[class*="seller-name"]', '[class*="sellerName"]']);
+  if (!out.seller) { for (const a of document.querySelectorAll('a[href*="/shop/"], a[href*="/shopview/"], a[href*="/store/"]')) { const t = clean(a.innerText); if (t) { out.seller = t; break; } } }
+  out.brand = q(['[data-qa-locator="product-brand"]', '[class*="pdp-product-brand"]', '[class*="brand"]']);
+  out.price_text = q(['[data-qa-locator="product-price"]', '[class*="pdp-price_type_normal"]', '[class*="pdp-price"]']);
+  out.original_text = q(['[class*="pdp-price_type_deleted"]', 'del']);
+  for (const el of document.querySelectorAll('[class*="seller-rating"], [class*="sellerRating"]')) {
+    const m = clean(el.innerText).match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) { out.seller_rating = parseFloat(m[1]); break; }
+  }
+  out.body = clean(document.body ? document.body.innerText : '').slice(0, 30000);
+  return out;
+}
+"""
+
+
+def apply_detail(product, d):
+    ld = d.get("ld") if isinstance(d.get("ld"), dict) else {}
+    brand = ld.get("brand")
+    if isinstance(brand, dict):
+        brand = brand.get("name")
+    image = ld.get("image")
+    if isinstance(image, list):
+        image = image[0] if image else None
+    agg = ld.get("aggregateRating") if isinstance(ld.get("aggregateRating"), dict) else {}
+    offers = ld.get("offers")
+    if isinstance(offers, list):
+        offers = offers[0] if offers else None
+    offers = offers if isinstance(offers, dict) else {}
+
+    if ld.get("name") and not product.get("title"):
+        product["title"] = clean_text(ld["name"])
+    for key, value in (("brand", clean_text(brand) or clean_text(d.get("brand"))),
+                       ("image", normalize_url(image)), ("seller", clean_text(d.get("seller"))),
+                       ("seller_rating", d.get("seller_rating")),
+                       ("rating", parse_rating(agg.get("ratingValue"))),
+                       ("review_count", parse_review_count(agg.get("reviewCount")))):
+        if value is not None:
+            product[key] = value
+
+    price = parse_number(offers.get("price"))
+    if price is None and d.get("price_text") and re.search(r"Rs|₨", d["price_text"]):
+        price = parse_number(d["price_text"])
+    if price is not None:
+        product["price"] = price
+    original = parse_number(d.get("original_text"))
+    if original and product.get("price") is not None and original > product["price"]:
+        product["original_price"] = original
+        product["discount"] = discount_text(product["price"], original)
+    if offers.get("priceCurrency"):
+        product["currency"] = offers["priceCurrency"]
+
+    body = d.get("body") or ""
+    availability = str(offers.get("availability") or "")
+    if "OutOfStock" in availability:
+        product["availability"], product["in_stock"] = "Out of Stock", False
+    elif "InStock" in availability:
+        product["availability"], product["in_stock"] = "In Stock", True
+    elif any(x in normalize_text(body) for x in ("out of stock", "sold out", "currently unavailable")):
+        product["availability"], product["in_stock"] = "Out of Stock", False
+
+    for pattern in (r"Free Shipping", r"Free Delivery", r"Shipping Fee", r"Delivery Fee"):
+        m = re.search(pattern, body, re.I)
+        if m:
+            product["shipping"] = clean_text(body[max(0, m.start() - 20): min(len(body), m.end() + 100)])
+            break
+    for pattern in (r"Delivery.{0,120}", r"Deliver.{0,120}", r"Arrives.{0,120}", r"Estimated Delivery.{0,120}"):
+        m = re.search(pattern, body, re.I)
+        if m and len(clean_text(m.group(0)) or "") < 180:
+            product["delivery"] = clean_text(m.group(0))
+            break
+
+
+async def enrich_product(product):
+    url = product.get("product_url")
+    if not url:
+        return
+    async with STATE["page_sem"]:
+        page = await STATE["context"].new_page()
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
+            try:
+                await page.wait_for_selector('script[type="application/ld+json"], [class*="pdp-price"]',
+                                             timeout=8000, state="attached")
+            except Exception:
+                pass
+            apply_detail(product, await page.evaluate(DETAIL_JS))
+        except Exception as exc:
+            log.warning("detail failed for %s: %s", url, exc)
+        finally:
+            await page.close()
 
 
 # ============================================================
@@ -2346,491 +914,93 @@ def find_product_cards(page):
 # ============================================================
 
 @app.get("/api/search")
-def search_products(
-
-    keyword: str = Query(
-        ...,
-        min_length=1,
-        description="Product search keyword",
-    ),
-
-    limit: int = Query(
-        DEFAULT_LIMIT,
-        ge=1,
-        le=MAX_LIMIT,
-        description="Number of products",
-    ),
+async def search_products(
+    keyword: str = Query(..., min_length=1, description="Product search keyword"),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="Number of products"),
+    reviews: bool = Query(True, description="Include customer reviews"),
+    review_limit: int = Query(DEFAULT_REVIEW_LIMIT, ge=1, le=MAX_REVIEWS, description="Max reviews per product"),
+    details: bool = Query(False, description="Open each product page for seller_rating/delivery/shipping"),
+    debug: bool = Query(False, description="Include review_debug diagnostics"),
 ):
-
     keyword = clean_text(keyword)
-
     if not keyword:
+        raise HTTPException(status_code=400, detail="Keyword cannot be empty.")
+    search_url = f"{DARAZ_BASE_URL}/catalog/?q={quote(keyword)}"
 
-        raise HTTPException(
-            status_code=400,
-            detail="Keyword cannot be empty.",
-        )
+    cache_key = (keyword.casefold(), limit, reviews, review_limit, details)
+    cached = cache_get(cache_key) if not debug else None
+    if cached:
+        return cached
 
-    encoded_keyword = quote(keyword)
-
-    search_url = (
-        f"{DARAZ_BASE_URL}/catalog/"
-        f"?q={encoded_keyword}"
-    )
-
-    print()
-    print("=" * 70)
-    print(
-        "Searching Daraz:",
-        keyword,
-    )
-    print(
-        "URL:",
-        search_url,
-    )
-    print("=" * 70)
-
-    products = []
-
-    # ========================================================
-    # PLAYWRIGHT
-    # ========================================================
-
+    dbg: dict = {}
     try:
-
-        with sync_playwright() as p:
-
-            browser = p.chromium.launch(
-                headless=True,
-            )
-
-            context = browser.new_context(
-
-                viewport={
-                    "width": 1440,
-                    "height": 900,
-                },
-
-                locale="en-PK",
-
-                timezone_id="Asia/Karachi",
-
-                user_agent=(
-                    "Mozilla/5.0 "
-                    "(Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) "
-                    "Chrome/140.0.0.0 "
-                    "Safari/537.36"
-                ),
-            )
-
-            page = context.new_page()
-
-            # =================================================
-            # SEARCH PAGE
-            # =================================================
-
-            print("Opening Daraz...")
-
-            response = page.goto(
-                search_url,
-                wait_until="domcontentloaded",
-                timeout=BROWSER_TIMEOUT,
-            )
-
-            if response:
-                print(
-                    "HTTP status:",
-                    response.status,
-                )
-
-            print(
-                "Page title:",
-                page.title(),
-            )
-
-            page.wait_for_timeout(4000)
-
-            # -------------------------------------------------
-            # Scroll
-            # -------------------------------------------------
-
-            print(
-                "Loading search products..."
-            )
-
-            for _ in range(6):
-
-                page.mouse.wheel(
-                    0,
-                    1200,
-                )
-
-                page.wait_for_timeout(
-                    1000
-                )
-
-            # -------------------------------------------------
-            # Find cards
-            # -------------------------------------------------
-
-            cards = find_product_cards(page)
-
-            if cards is None:
-
-                browser.close()
-
-                return {
-                    "success": True,
-                    "keyword": keyword,
-                    "search_url": search_url,
-                    "count": 0,
-                    "products": [],
-                    "message": (
-                        "Daraz did not expose "
-                        "product cards."
-                    ),
-                }
-
-            card_count = cards.count()
-
-            print(
-                "Product elements found:",
-                card_count,
-            )
-
-            # Inspect extra cards because some
-            # may be duplicates.
-            extraction_limit = min(
-                card_count,
-                max(limit * 3, limit),
-            )
-
-            # -------------------------------------------------
-            # Extract search results
-            # -------------------------------------------------
-
-            for index in range(
-                extraction_limit
-            ):
-
-                try:
-
-                    card = cards.nth(index)
-
-                    product = extract_search_product(
-                        card,
-                        keyword,
-                    )
-
-                    if product:
-
-                        products.append(
-                            product
-                        )
-
-                        print(
-                            f"[{len(products)}] "
-                            f"{product['title'][:80]}"
-                        )
-
-                except Exception as e:
-
-                    print(
-                        f"Card {index} failed:",
-                        repr(e),
-                    )
-
-            # =================================================
-            # DEDUPLICATE
-            # =================================================
-
-            unique_products = {}
-
-            for product in products:
-
-                unique_key = (
-                    product.get("product_id")
-                    or product.get("product_url")
-                    or normalize_text(
-                        product.get("title")
-                    )
-                )
-
-                if not unique_key:
-                    continue
-
-                if unique_key not in unique_products:
-
-                    unique_products[
-                        unique_key
-                    ] = product
-
-                else:
-
-                    existing = unique_products[
-                        unique_key
-                    ]
-
-                    if (
-                        product.get("_relevance", 0)
-                        > existing.get(
-                            "_relevance",
-                            0,
-                        )
-                    ):
-
-                        unique_products[
-                            unique_key
-                        ] = product
-
-            products = list(
-                unique_products.values()
-            )
-
-            # =================================================
-            # SORT BY RELEVANCE
-            # =================================================
-
-            products.sort(
-                key=lambda product: (
-                    product.get(
-                        "_relevance",
-                        0,
-                    ),
-                    product.get(
-                        "rating"
-                    ) or 0,
-                    product.get(
-                        "review_count"
-                    ) or 0,
-                ),
-                reverse=True,
-            )
-
-            # =================================================
-            # DETAIL PAGE ENRICHMENT
-            # =================================================
-
-            if ENRICH_DETAILS:
-
-                print()
-                print(
-                    "=" * 70
-                )
-
-                print(
-                    "Enriching product details..."
-                )
-
-                print(
-                    "Products:",
-                    min(
-                        len(products),
-                        limit,
-                    ),
-                )
-
-                print(
-                    "=" * 70
-                )
-
-                # Create a separate detail page.
-                detail_page = context.new_page()
-
-                # Only enrich the products that
-                # will actually be returned.
-                products_to_enrich = products[
-                    :limit
-                ]
-
-                for index, product in enumerate(
-                    products_to_enrich,
-                    start=1,
-                ):
-
-                    print()
-                    print(
-                        f"DETAIL {index}/"
-                        f"{len(products_to_enrich)}"
-                    )
-
-                    enrich_product(
-                        detail_page,
-                        product,
-                    )
-
-                detail_page.close()
-
-            # =================================================
-            # LIMIT
-            # =================================================
-
-            products = products[:limit]
-
-            # =================================================
-            # REMOVE INTERNAL FIELDS
-            # =================================================
-
-            for product in products:
-
-                product.pop(
-                    "_relevance",
-                    None,
-                )
-
-            # =================================================
-            # CLOSE
-            # =================================================
-
-            context.close()
-            browser.close()
-
-    except PlaywrightTimeoutError:
-
-        raise HTTPException(
-            status_code=504,
-            detail=(
-                "Daraz took too long "
-                "to respond."
-            ),
-        )
-
-    except Exception as e:
-
-        print(
-            "Playwright error:",
-            repr(e),
-        )
-
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "message": "Playwright failed.",
-                "error": str(e),
-            },
-        )
-
-    # ========================================================
-    # RESULT
-    # ========================================================
-
-    print()
-    print(
-        "=" * 70
-    )
-
-    print(
-        "Final results:",
-        len(products),
-    )
-
-    print(
-        "=" * 70
-    )
-
-    return {
-        "success": True,
-        "keyword": keyword,
-        "search_url": search_url,
-        "count": len(products),
-        "products": products,
-    }
+        products = await search_products_raw(keyword, limit)
+        tasks = []
+        if reviews:
+            tasks.append(collect_reviews(products, review_limit, dbg))
+        if details:
+            tasks.extend(enrich_product(p) for p in products)
+        if tasks:
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            for o in outcomes:
+                if isinstance(o, Exception):
+                    log.error("background task failed: %r", o)
+                    dbg["task_error"] = repr(o)
+    except Exception as exc:
+        log.exception("search failed")
+        raise HTTPException(status_code=500, detail={"message": "Search failed.", "error": str(exc)})
+
+    response = {"success": True, "keyword": keyword, "search_url": search_url,
+                "count": len(products), "products": products}
+    if debug:
+        response["review_debug"] = dbg
+
+    # never cache a result where reviews were expected but missing
+    reviews_missing = reviews and any(p.get("review_count") and not p["reviews"] for p in products)
+    if products and not reviews_missing:
+        cache_set(cache_key, response)
+    return response
+
+
+@app.get("/api/debug/reviews")
+async def debug_reviews(item_id: str = Query(..., description="Daraz item id (the number after -i in the URL)"),
+                        page_no: int = 1, page_size: int = 5):
+    """Shows exactly what Daraz's review API returns to this server."""
+    page = await get_session()
+    url = f"/pdp/review/getReviewList?itemId={item_id}&pageSize={page_size}&filter=0&sort=0&pageNo={page_no}"
+    res = await page.evaluate(AJAX_FETCH_JS, url)
+    data = (res or {}).get("json")
+    items = find_review_items(data) if data is not None else []
+    return {"url": url, "http_status": (res or {}).get("status"), "session_page_url": page.url,
+            "is_json": data is not None, "review_items_found": len(items),
+            "non_json_head": (res or {}).get("head"),
+            "json_preview": json.dumps(data)[:2500] if data is not None else None}
 
 
 # ============================================================
-# HEALTH
+# HEALTH / ROOT
 # ============================================================
 
 @app.get("/health")
-def health():
+async def health():
+    return {"status": "ok", "service": "Daraz Product Search API", "playwright": True,
+            "session_ready": STATE.get("session") is not None, "platform": sys.platform}
 
-    return {
-        "status": "ok",
-        "service": "Daraz Product Search API",
-        "playwright": True,
-        "detail_enrichment": ENRICH_DETAILS,
-        "reviews": ENRICH_REVIEWS,
-        "platform": sys.platform,
-    }
-
-
-# ============================================================
-# ROOT
-# ============================================================
 
 @app.get("/")
-def root():
+async def root():
+    return {"name": "Daraz Product Search API", "version": "5.1.0", "status": "running",
+            "search_endpoint": "/api/search?keyword=iphone&limit=10&reviews=true&review_limit=10&details=false",
+            "documentation": "/docs", "health": "/health"}
 
-    return {
-        "name": "Daraz Product Search API",
-        "version": "4.1.0",
-        "status": "running",
-        "search_endpoint": (
-            "/api/search?keyword=iphone"
-        ),
-        "documentation": "/docs",
-        "health": "/health",
-        "detail_enrichment": ENRICH_DETAILS,
-        "reviews": ENRICH_REVIEWS,
-    }
-
-
-# ============================================================
-# START SERVER
-# ============================================================
 
 if __name__ == "__main__":
-
     import uvicorn
 
-    print()
+    print("\n" + "=" * 70)
+    print("DARAZ PRODUCT SEARCH API  (fast build, reviews fixed)")
     print("=" * 70)
-    print(
-        "DARAZ PRODUCT SEARCH API"
-    )
-    print("=" * 70)
-    print()
-
-    print(
-        "Server: "
-        "http://127.0.0.1:8000"
-    )
-
-    print(
-        "Docs:   "
-        "http://127.0.0.1:8000/docs"
-    )
-
-    print(
-        "Health: "
-        "http://127.0.0.1:8000/health"
-    )
-
-    print()
-
-    print(
-        "Playwright mode: SYNCHRONOUS"
-    )
-
-    print(
-        "Detail enrichment:",
-        ENRICH_DETAILS,
-    )
-
-    print(
-        "Reviews:",
-        ENRICH_REVIEWS,
-    )
-
-    print()
-
-    print("=" * 70)
-
-    uvicorn.run(
-        app,
-        host="127.0.0.1",
-        port=8000,
-        reload=False,
-    )
+    print("Server: http://127.0.0.1:8000")
+    print("Docs:   http://127.0.0.1:8000/docs")
+    print("=" * 70 + "\n")
+    uvicorn.run(app, host="127.0.0.1", port=8000, reload=False, workers=1)

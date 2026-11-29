@@ -1,67 +1,122 @@
 """
-Telex.pk Product Scraper API  (v2.0)
-====================================
-Telex.pk is a Shopify store. This scraper is theme-independent:
+Telex.pk Product Scraper API  (v3.0 - FAST build)
+=================================================
+Telex.pk is a Shopify store. Theme-independent scraper:
   1. Finds product links (/products/<handle>) on the search pages (48 per page).
   2. Pulls full data from Shopify's /products/<handle>.js endpoint.
-  3. Parses the product page HTML for specs, breadcrumbs, reviews, shipping, etc.
+  3. Parses the product page HTML for breadcrumbs, reviews, shipping, etc.
 
-Install:
-    pip install fastapi uvicorn playwright beautifulsoup4
-    python -m playwright install chromium
+  GET /api/search?keyword=iphone%2017&limit=10
+  Options: &details=true|false   also parse the product page HTML (default true).
+                                 false = only the Shopify .js JSON (fastest; no reviews/breadcrumbs).
 
-Run:
-    python telex.py
+What changed:
+  * Async Playwright, ONE shared browser (no launch per request); images/fonts/trackers blocked.
+  * Search pages are fetched as plain HTTP, 3 pages in parallel; the browser is only a fallback
+    if Telex blocks the plain request.
+  * Only products whose TITLE contains the keyword are returned (brand match only if no title
+    matches) and only those are enriched. Paging stops when a batch has no relevant product.
+  * All products are enriched in parallel (.js JSON + page HTML fetched together).
+  * No fixed sleeps, no scrolling, 5 minute in-memory cache.
 
-API:
-    http://127.0.0.1:8000/api/search?keyword=iphone%2017&limit=20
-    http://127.0.0.1:8000/docs
-
-Unavailable fields stay None / empty; nothing is fabricated.
+Install:  pip install fastapi uvicorn playwright beautifulsoup4 && python -m playwright install chromium
+Run:      python telex.py
 """
 
-import asyncio
-import json
-import re
 import sys
-from typing import Any, Optional, Union
-from urllib.parse import quote, urljoin, urlparse
+import asyncio
 
 # On Windows, Playwright needs the Proactor loop to spawn the browser process.
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
+import json
+import re
+import time
+from contextlib import asynccontextmanager
+from typing import Any, Optional, Union
+from urllib.parse import quote, urljoin, urlparse
+
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import async_playwright
 
 BASE_URL = "https://www.telex.pk"
 SEARCH_URL = f"{BASE_URL}/search"
 PLATFORM = "Telex"
-DEFAULT_LIMIT = 20
+DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
 PER_PAGE = 48
-BROWSER_TIMEOUT = 60000
+MAX_SEARCH_PAGES = 10
+SEARCH_WAVE = 3
+MAX_HTTP = 8
+MAX_BROWSER_PAGES = 3
+CACHE_TTL = 300
 TELEX_HOSTS = ("telex.pk", "www.telex.pk")
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+HEADERS = {"user-agent": USER_AGENT, "accept-language": "en-PK,en;q=0.9",
+           "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+BLOCKED_TYPES = {"image", "media", "font"}
+BLOCKED_HOSTS = ("google-analytics", "googletagmanager", "doubleclick", "facebook.net", "facebook.com/tr",
+                 "clarity.ms", "hotjar", "tiktok", "snapchat", "pinterest", "criteo", "googlesyndication")
+BOT_RE = re.compile(r"just a moment|attention required|access denied|captcha", re.I)
 PRICE_RE = re.compile(r"(?:Rs\.?|PKR)\s*([\d,]+(?:\.\d+)?)", re.I)
 
-app = FastAPI(
-    title="Telex.pk Product Search API",
-    description="Extracts product data from Telex.pk search and product pages.",
-    version="2.0.0",
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET"],
-    allow_headers=["*"],
-)
+STATE: dict = {}
+CACHE: dict = {}
+
+
+def cache_get(key):
+    hit = CACHE.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    CACHE.pop(key, None)
+    return None
+
+
+def cache_set(key, value):
+    if len(CACHE) > 300:
+        CACHE.clear()
+    CACHE[key] = (time.time(), value)
+
+
+async def block_route(route):
+    req = route.request
+    if req.resource_type in BLOCKED_TYPES or any(h in req.url for h in BLOCKED_HOSTS):
+        await route.abort()
+    else:
+        await route.continue_()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    playwright = await async_playwright().start()
+    browser = await playwright.chromium.launch(
+        headless=True, args=["--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox",
+                             "--disable-blink-features=AutomationControlled"])
+    context = await browser.new_context(
+        viewport={"width": 1440, "height": 1000}, locale="en-PK", timezone_id="Asia/Karachi",
+        user_agent=USER_AGENT, extra_http_headers={"Accept-Language": "en-PK,en;q=0.9"})
+    await context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
+    await context.route("**/*", block_route)
+    STATE.update(playwright=playwright, browser=browser, context=context,
+                 http_sem=asyncio.Semaphore(MAX_HTTP), page_sem=asyncio.Semaphore(MAX_BROWSER_PAGES))
+    try:
+        yield
+    finally:
+        await context.close()
+        await browser.close()
+        await playwright.stop()
+
+
+app = FastAPI(title="Telex.pk Product Search API",
+              description="Extracts product data from Telex.pk search and product pages.",
+              version="3.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+                   allow_methods=["GET"], allow_headers=["*"])
 
 
 # ------------------------------ Helpers ------------------------------
@@ -147,16 +202,13 @@ def all_text(node: Any, selectors: list[str]) -> list[str]:
 def all_images(node: Any, base_url: str) -> list[str]:
     result, seen = [], set()
     for img in node.select("img, source"):
-        candidate = (
-            img.get("data-src") or img.get("data-original") or img.get("data-lazy-src")
-            or img.get("data-srcset") or img.get("src") or img.get("srcset")
-        )
+        candidate = (img.get("data-src") or img.get("data-original") or img.get("data-lazy-src")
+                     or img.get("data-srcset") or img.get("src") or img.get("srcset"))
         if candidate and "," in candidate and " " in candidate:
             candidate = candidate.split(",")[0].strip().split(" ")[0]
         url = absolute_url(candidate, base_url)
         if url and url not in seen and not any(
-            m in url.lower() for m in ("placeholder", "no-image", "loading", "logo", "payment-method")
-        ):
+                m in url.lower() for m in ("placeholder", "no-image", "loading", "logo", "payment-method")):
             seen.add(url)
             result.append(url)
     return result
@@ -220,54 +272,34 @@ def html_to_text(html: Any) -> Optional[str]:
     return text or None
 
 
+def normalize_for_match(value):
+    return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+
+def text_matches_keyword(text, keyword):
+    """True only if the text really contains what was searched ("iphone 17" == "iPhone17 Pro Max")."""
+    haystack = normalize_for_match(text)
+    if not haystack:
+        return False
+    if normalize_for_match(keyword) in haystack:
+        return True
+    tokens = [normalize_for_match(t) for t in re.findall(r"[A-Za-z0-9]+", keyword or "")]
+    tokens = [t for t in tokens if t]
+    return bool(tokens) and all(t in haystack for t in tokens)
+
+
 def blank_product() -> dict[str, Any]:
     return {
-        "platform": PLATFORM,
-        "title": None,
-        "handle": None,
-        "price": None,
-        "original_price": None,
-        "discount": None,
-        "currency": "PKR",
-        "availability": None,
-        "in_stock": None,
-        "purchasable": None,
-        "seller": None,
-        "seller_rating": None,
-        "seller_url": None,
-        "vendor": None,
-        "brand": None,
-        "brand_store_url": None,
-        "official_store": None,
-        "rating": None,
-        "rating_count": None,
-        "review_count": None,
-        "reviews": [],
-        "image": None,
-        "images": [],
-        "product_url": None,
-        "product_id": None,
-        "sku": None,
-        "barcode": None,
-        "product_type": None,
-        "category": None,
-        "breadcrumbs": [],
-        "tags": [],
-        "description": None,
-        "highlights": [],
-        "specifications": {},
-        "options": [],
-        "variants": [],
-        "weight_grams": None,
-        "shipping": None,
-        "shipping_cost": None,
-        "delivery": None,
-        "delivery_area": None,
-        "return_policy": None,
-        "payment_options": [],
-        "created_at": None,
-        "published_at": None,
-        "meta_description": None,
+        "platform": PLATFORM, "title": None, "handle": None, "price": None, "original_price": None,
+        "discount": None, "currency": "PKR", "availability": None, "in_stock": None, "purchasable": None,
+        "seller": None, "seller_rating": None, "seller_url": None, "vendor": None, "brand": None,
+        "brand_store_url": None, "official_store": None, "rating": None, "rating_count": None,
+        "review_count": None, "reviews": [], "image": None, "images": [], "product_url": None,
+        "product_id": None, "sku": None, "barcode": None, "product_type": None, "category": None,
+        "breadcrumbs": [], "tags": [], "description": None, "highlights": [], "specifications": {},
+        "options": [], "variants": [], "weight_grams": None, "shipping": None, "shipping_cost": None,
+        "delivery": None, "delivery_area": None, "return_policy": None, "payment_options": [],
+        "created_at": None, "published_at": None, "meta_description": None,
     }
 
 
@@ -409,33 +441,53 @@ def apply_jsonld(product: dict[str, Any], obj: dict[str, Any]) -> None:
             })
 
 
-# ------------------------------ Network helpers ------------------------------
+# ------------------------------ Network (HTTP first, browser fallback) ------------------------------
 
-def fetch_json(context: Any, path: str) -> Optional[Any]:
+async def fetch_json(path: str) -> Optional[Any]:
     url = path if path.startswith("http") else BASE_URL + path
-    for _ in range(2):
-        try:
-            response = context.request.get(url, timeout=20000, headers={"Accept": "application/json"})
-            if response.status == 404:
-                return None
-            if response.ok:
-                return response.json()
-        except Exception as exc:
-            print(f"fetch_json failed for {url}: {exc}", file=sys.stderr)
+    async with STATE["http_sem"]:
+        for _ in range(2):
+            try:
+                r = await STATE["context"].request.get(url, timeout=20000,
+                                                       headers={**HEADERS, "accept": "application/json"})
+                if r.status == 404:
+                    return None
+                if r.ok:
+                    return await r.json()
+            except Exception:
+                pass
     return None
 
 
-def fetch_text(context: Any, url: str) -> Optional[str]:
-    for _ in range(2):
-        try:
-            response = context.request.get(url, timeout=25000)
-            if response.ok:
-                return response.text()
-            if response.status == 404:
-                return None
-        except Exception as exc:
-            print(f"fetch_text failed for {url}: {exc}", file=sys.stderr)
+async def fetch_html(url: str) -> Optional[str]:
+    async with STATE["http_sem"]:
+        for _ in range(2):
+            try:
+                r = await STATE["context"].request.get(url, headers=HEADERS, timeout=20000)
+                if r.status == 404:
+                    return None
+                if r.ok:
+                    return await r.text()
+            except Exception:
+                pass
     return None
+
+
+async def browser_html(url: str, wait_selector: str) -> Optional[str]:
+    async with STATE["page_sem"]:
+        page = await STATE["context"].new_page()
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            try:
+                await page.wait_for_selector(wait_selector, timeout=8000, state="attached")
+            except Exception:
+                pass
+            return await page.content()
+        except Exception as exc:
+            print(f"browser fetch failed for {url}: {exc}", file=sys.stderr)
+            return None
+        finally:
+            await page.close()
 
 
 # ------------------------------ Specs from description HTML ------------------------------
@@ -470,7 +522,7 @@ def specs_from_html(html: Any) -> tuple[dict[str, str], list[str]]:
         for label, value in zip(dl.select("dt"), dl.select("dd")):
             put(label.get_text(" ", strip=True), value.get_text(" ", strip=True))
 
-    if not specs:  # fall back to "Key: Value" lines
+    if not specs:
         for line in soup.get_text("\n").splitlines():
             m = re.match(r"^\s*([A-Za-z][A-Za-z0-9 /&()\-\.]{1,40}?)\s*:\s*(\S.*)$", line)
             if m:
@@ -486,10 +538,7 @@ def specs_from_html(html: Any) -> tuple[dict[str, str], list[str]]:
 # ------------------------------ Search page parsing ------------------------------
 
 def find_cards(soup: BeautifulSoup) -> tuple[list[str], dict[str, Any]]:
-    """
-    Theme-independent: find product links, then climb from each link to the largest
-    ancestor that still contains only that one product's links = the product card.
-    """
+    """Find product links, then climb to the largest ancestor that contains only that one product."""
     def collect(scope: Any, exclude_chrome: bool) -> list[Any]:
         result = []
         for a in scope.select("a[href*='/products/']"):
@@ -548,7 +597,6 @@ def parse_card(handle: str, card: Any) -> dict[str, Any]:
             candidates.append(t)
     p["title"] = candidates[0] if candidates else None
 
-    # Prices
     orig_node = card.select_one("del, s, strike, [class*='compare']")
     price_nodes = card.select("[class*='price'], .money")
     scope_text = " ".join(n.get_text(" ", strip=True) for n in price_nodes) or card.get_text(" ", strip=True)
@@ -572,8 +620,7 @@ def parse_card(handle: str, card: Any) -> dict[str, Any]:
     p["images"] = all_images(card, p["product_url"])
     p["image"] = p["images"][0] if p["images"] else None
 
-    card_text = card.get_text(" ", strip=True)
-    if re.search(r"sold out|out of stock", card_text, re.I):
+    if re.search(r"sold out|out of stock", card.get_text(" ", strip=True), re.I):
         p["availability"], p["in_stock"] = "Out of Stock", False
         p["purchasable"] = False
 
@@ -582,11 +629,23 @@ def parse_card(handle: str, card: Any) -> dict[str, Any]:
     return p
 
 
-def suggest_fallback(context: Any, keyword: str, limit: int) -> list[dict[str, Any]]:
-    data = fetch_json(
-        context,
-        f"/search/suggest.json?q={quote(keyword)}&resources%5Btype%5D=product&resources%5Blimit%5D={min(limit, 10)}",
-    )
+def products_from_html(html: str) -> tuple[list[dict[str, Any]], Optional[int], bool]:
+    """-> (products, total_results, blocked)"""
+    soup = BeautifulSoup(html, "html.parser")
+    title = clean_text(soup.title.get_text()) if soup.title else ""
+    if BOT_RE.search(title or ""):
+        return [], None, True
+    total = None
+    m = re.search(r"(\d[\d,]*)\s+results?", title or "", re.I)
+    if m:
+        total = int(m.group(1).replace(",", ""))
+    order, cards = find_cards(soup)
+    return [parse_card(h, cards[h]) for h in order], total, False
+
+
+async def suggest_fallback(keyword: str, limit: int) -> list[dict[str, Any]]:
+    data = await fetch_json(
+        f"/search/suggest.json?q={quote(keyword)}&resources%5Btype%5D=product&resources%5Blimit%5D={min(limit, 10)}")
     items = (((data or {}).get("resources") or {}).get("results") or {}).get("products") or []
     out = []
     for it in items:
@@ -606,58 +665,61 @@ def suggest_fallback(context: Any, keyword: str, limit: int) -> list[dict[str, A
     return out[:limit]
 
 
-def collect_search_results(page: Any, context: Any, keyword: str, limit: int) -> tuple[list[dict[str, Any]], Optional[int]]:
-    found: dict[str, dict[str, Any]] = {}
-    total: Optional[int] = None
-    max_pages = min(-(-limit // PER_PAGE), 10)
+async def search_page(keyword: str, page_no: int, diag: list):
+    """-> (products, total)"""
+    url = f"{SEARCH_URL}?q={quote(keyword)}&type=product" + (f"&page={page_no}" if page_no > 1 else "")
+    html = await fetch_html(url)
+    if html is not None:
+        products, total, blocked = products_from_html(html)
+        diag.append({"url": url, "via": "http", "blocked": blocked, "candidates": len(products)})
+        if products or (page_no > 1 and not blocked):     # empty later page = no more results
+            return products, total
+    html = await browser_html(url, "a[href*='/products/']")
+    if not html:
+        return [], None
+    products, total, blocked = products_from_html(html)
+    diag.append({"url": url, "via": "browser", "blocked": blocked, "candidates": len(products)})
+    return products, total
 
-    for page_number in range(1, max_pages + 1):
-        url = f"{SEARCH_URL}?q={quote(keyword)}&type=product"
-        if page_number > 1:
-            url += f"&page={page_number}"
-        print(f"Searching Telex: {url}")
 
-        response = page.goto(url, wait_until="domcontentloaded", timeout=BROWSER_TIMEOUT)
-        status = response.status if response else None
-        if status and status >= 400:
-            raise HTTPException(status_code=502, detail=f"Telex.pk returned HTTP {status}.")
-        try:
-            page.wait_for_selector("a[href*='/products/']", state="attached", timeout=15000)
-        except PlaywrightTimeoutError:
-            pass
-        for _ in range(3):
-            page.mouse.wheel(0, 1200)
-            page.wait_for_timeout(250)
+async def search_products_raw(keyword: str, limit: int, diag: list):
+    """-> (matches, total_seen, total_results). Matches = products whose TITLE contains the keyword."""
+    strict, loose, seen = [], [], set()
+    total_results: Optional[int] = None
 
-        soup = BeautifulSoup(page.content(), "html.parser")
-        title = clean_text(soup.title.get_text()) if soup.title else ""
-        if re.search(r"just a moment|attention required|access denied|captcha", title or "", re.I):
-            raise HTTPException(status_code=502, detail="Telex.pk served a bot-check page.")
-        if total is None:
-            m = re.search(r"(\d[\d,]*)\s+results?", title or "", re.I)
-            if m:
-                total = int(m.group(1).replace(",", ""))
-
-        order, cards = find_cards(soup)
-        print(f"  page {page_number}: status={status} title={title!r} products_found={len(order)}")
-
-        new = 0
-        for h in order:
-            if h in found:
+    def absorb(products):
+        new = rel = 0
+        for p in products:
+            h = p.get("handle")
+            if not h or h in seen:
                 continue
-            found[h] = parse_card(h, cards[h])
+            seen.add(h)
             new += 1
-            if len(found) >= limit:
-                break
-        if len(found) >= limit or new == 0:
-            break
+            if text_matches_keyword(p["title"], keyword):
+                strict.append(p)
+                rel += 1
+            elif text_matches_keyword(f"{p['title']} {p.get('vendor') or ''}", keyword):
+                loose.append(p)
+        return new, rel
 
-    if not found:
+    first, total_results = await search_page(keyword, 1, diag)
+    if not first:
         print("  no cards parsed; trying Shopify suggest endpoint")
-        for p in suggest_fallback(context, keyword, limit):
-            found[p["handle"]] = p
+        first = await suggest_fallback(keyword, limit)
+    new, rel = absorb(first)
+    next_page = 2
+    while new and rel and len(strict) < limit and next_page <= MAX_SEARCH_PAGES:
+        wave = list(range(next_page, min(next_page + SEARCH_WAVE, MAX_SEARCH_PAGES + 1)))
+        results = await asyncio.gather(*[search_page(keyword, n, diag) for n in wave])
+        new = rel = 0
+        for products, _ in results:
+            n, r = absorb(products)
+            new += n
+            rel += r
+        next_page += len(wave)
 
-    return list(found.values())[:limit], total
+    print(f"search '{keyword}': {len(strict)} title matches, {len(loose)} brand-only, {len(seen)} seen")
+    return (strict or loose)[:limit], len(seen), total_results
 
 
 # ------------------------------ Shopify product JSON (.js) ------------------------------
@@ -779,19 +841,16 @@ def apply_shopify_js(p: dict[str, Any], data: dict[str, Any], hint: Any) -> None
 # ------------------------------ Product page HTML ------------------------------
 
 def extract_breadcrumbs(soup: BeautifulSoup) -> list[str]:
-    values = all_text(soup, [
-        ".breadcrumbs a", "nav[aria-label='Breadcrumb'] a", "nav[aria-label='breadcrumb'] a",
-        ".breadcrumb a", "[itemtype*='BreadcrumbList'] [itemprop='name']",
-    ])
+    values = all_text(soup, [".breadcrumbs a", "nav[aria-label='Breadcrumb'] a", "nav[aria-label='breadcrumb'] a",
+                             ".breadcrumb a", "[itemtype*='BreadcrumbList'] [itemprop='name']"])
     values = [v for v in values if v.lower() not in ("home", "you are here", "/", ">")]
     return values or jsonld_breadcrumbs(soup)
 
 
 def extract_reviews(soup: BeautifulSoup) -> list[dict[str, Any]]:
     reviews, seen = [], set()
-    for item in soup.select(
-        ".review, .review-item, .spr-review, [itemprop='review'], .jdgm-rev, .okeReviews-reviews-review"
-    ):
+    for item in soup.select(".review, .review-item, .spr-review, [itemprop='review'], .jdgm-rev, "
+                            ".okeReviews-reviews-review"):
         author = first_text(item, [".review-author", ".spr-review-header-byline", "[itemprop='author']", ".jdgm-rev__author"])
         title = first_text(item, [".review-title", ".spr-review-header-title", "[itemprop='name']", ".jdgm-rev__title"])
         body = first_text(item, [".review-content", ".spr-review-content-body", "[itemprop='reviewBody']", ".jdgm-rev__body"])
@@ -816,8 +875,7 @@ def apply_page_html(p: dict[str, Any], soup: BeautifulSoup, url: str) -> None:
     if p["price"] is None:
         p["price"] = number(
             first_attr(soup, [("[itemprop='price']", "content"), ("meta[property='product:price:amount']", "content")])
-            or first_text(soup, [".price-item--sale", ".product__price", ".price"])
-        )
+            or first_text(soup, [".price-item--sale", ".product__price", ".price"]))
 
     p["breadcrumbs"] = extract_breadcrumbs(soup)
     if p["breadcrumbs"] and p["title"] and p["breadcrumbs"][-1].strip().lower() == p["title"].strip().lower():
@@ -825,9 +883,8 @@ def apply_page_html(p: dict[str, Any], soup: BeautifulSoup, url: str) -> None:
     p["category"] = p["category"] or (p["breadcrumbs"][-1] if p["breadcrumbs"] else None)
 
     if not p["description"]:
-        p["description"] = first_text(soup, [
-            ".product__description", ".product-description", "[itemprop='description']", "#ProductInfo-description", ".rte",
-        ])
+        p["description"] = first_text(soup, [".product__description", ".product-description", "[itemprop='description']",
+                                             "#ProductInfo-description", ".rte"])
     if not p["specifications"]:
         scope = soup.select_one("main") or soup
         p["specifications"] = specs_from_html(str(scope))[0]
@@ -850,8 +907,7 @@ def apply_page_html(p: dict[str, Any], soup: BeautifulSoup, url: str) -> None:
     if p["review_count"] is None:
         p["review_count"] = number(
             first_attr(soup, [("[itemprop='reviewCount']", "content")])
-            or first_text(soup, [".rating-count", ".reviews-count", "[class*='review-count']"])
-        )
+            or first_text(soup, [".rating-count", ".reviews-count", "[class*='review-count']"]))
     if not p["reviews"]:
         p["reviews"] = extract_reviews(soup)
 
@@ -870,11 +926,9 @@ def apply_page_html(p: dict[str, Any], soup: BeautifulSoup, url: str) -> None:
     if meta:
         p["meta_description"] = clean_text(meta.get("content"))
 
-    # Fallback availability if .js was unavailable
     if p["in_stock"] is None:
         stock_raw = first_attr(soup, [("[itemprop='availability']", "href")]) or first_text(
-            soup, [".product__inventory", ".inventory", ".stock", ".availability"]
-        )
+            soup, [".product__inventory", ".inventory", ".stock", ".availability"])
         status, avail = stock_status(stock_raw)
         p["availability"] = p["availability"] or status
         p["in_stock"] = avail
@@ -882,15 +936,18 @@ def apply_page_html(p: dict[str, Any], soup: BeautifulSoup, url: str) -> None:
             p["purchasable"] = avail
 
 
-def enrich_product(context: Any, p: dict[str, Any]) -> None:
+async def enrich_product(p: dict[str, Any], details: bool) -> None:
     handle, url = p.get("handle"), p.get("product_url")
     if not handle or not url:
         return
     try:
-        data = fetch_json(context, f"/products/{handle}.js")
+        data, html = await asyncio.gather(
+            fetch_json(f"/products/{handle}.js"),
+            fetch_html(url) if details else asyncio.sleep(0, result=None))
+        if not (isinstance(data, dict) and data.get("title")) and not html:
+            html = await browser_html(url, "h1")           # both fast paths failed
         if isinstance(data, dict) and data.get("title"):
             apply_shopify_js(p, data, p.get("price"))
-        html = fetch_text(context, url)
         if html:
             apply_page_html(p, BeautifulSoup(html, "html.parser"), url)
     except Exception as exc:
@@ -911,106 +968,69 @@ def finalize(p: dict[str, Any]) -> None:
         p["reviews"] = "No reviews"
 
 
-# ------------------------------ Scraper ------------------------------
-
-def _block_heavy_resources(route: Any) -> None:
-    if route.request.resource_type in ("image", "media", "font"):
-        route.abort()
-    else:
-        route.continue_()
-
-
-def scrape_telex(keyword: str, limit: int) -> tuple[list[dict[str, Any]], Optional[int]]:
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            headless=True, args=["--disable-blink-features=AutomationControlled"]
-        )
-        context = browser.new_context(
-            viewport={"width": 1440, "height": 1000},
-            locale="en-PK",
-            timezone_id="Asia/Karachi",
-            user_agent=USER_AGENT,
-            extra_http_headers={"Accept-Language": "en-PK,en;q=0.9"},
-        )
-        context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
-        context.route("**/*", _block_heavy_resources)
-        page = context.new_page()
-        try:
-            products, total = collect_search_results(page, context, keyword, limit)
-            for i, product in enumerate(products, start=1):
-                print(f"Enriching {i}/{len(products)}: {product.get('product_url')}")
-                enrich_product(context, product)
-                finalize(product)
-        finally:
-            context.close()
-            browser.close()
-    return products, total
-
-
 # ------------------------------ API ------------------------------
 
 @app.get("/")
-def root() -> dict[str, Any]:
-    return {
-        "name": "Telex.pk Product Search API",
-        "platform": PLATFORM,
-        "status": "running",
-        "search_endpoint": "/api/search?keyword=iphone%2017&limit=20",
-        "documentation": "/docs",
-        "health": "/health",
-    }
+async def root() -> dict[str, Any]:
+    return {"name": "Telex.pk Product Search API", "platform": PLATFORM, "version": "3.0.0", "status": "running",
+            "search_endpoint": "/api/search?keyword=iphone%2017&limit=10",
+            "documentation": "/docs", "health": "/health"}
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
+async def health() -> dict[str, Any]:
     return {"status": "ok", "service": "Telex.pk Product Search API", "platform": PLATFORM}
 
 
 @app.get("/api/search")
 @app.get("/scrape", include_in_schema=False)
-def search_products(
+async def search_products(
     keyword: str = Query(..., min_length=1, max_length=120, description="Product search keyword"),
     limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="Maximum products to return"),
+    details: bool = Query(True, description="Also parse the product page HTML (breadcrumbs, reviews, shipping)"),
 ) -> dict[str, Any]:
     keyword = keyword.strip()
     if not keyword:
-        raise HTTPException(status_code=400, detail="Provide a keyword, e.g. ?keyword=iphone&limit=20")
+        raise HTTPException(status_code=400, detail="Provide a keyword, e.g. ?keyword=iphone&limit=10")
+
+    cache_key = (keyword.casefold(), limit, details)
+    cached = cache_get(cache_key)
+    if cached:
+        return cached
+
+    started = time.time()
+    diag: list = []
     try:
-        products, total = scrape_telex(keyword, limit)
-    except PlaywrightTimeoutError as exc:
-        raise HTTPException(status_code=504, detail="Telex.pk took too long to respond.") from exc
+        products, total_seen, total = await search_products_raw(keyword, limit, diag)
+        if total_seen == 0 and any(d.get("blocked") for d in diag):
+            raise HTTPException(status_code=502, detail="Telex.pk served a bot-check page.")
+        if products:
+            await asyncio.gather(*[enrich_product(p, details) for p in products], return_exceptions=True)
+        for p in products:
+            finalize(p)
     except HTTPException:
         raise
     except Exception as exc:
         print("Telex scraper error:", repr(exc), file=sys.stderr)
-        raise HTTPException(
-            status_code=502,
-            detail="Could not scrape Telex.pk. The site may be unavailable or blocking automation.",
-        ) from exc
+        raise HTTPException(status_code=502,
+                            detail="Could not scrape Telex.pk. The site may be unavailable or blocking automation.") from exc
+    print(f"done in {time.time() - started:.1f}s ({len(products)} products)")
 
-    return {
-        "success": True,
-        "platform": PLATFORM,
-        "source": BASE_URL,
-        "keyword": keyword,
-        "search_url": f"{SEARCH_URL}?q={quote(keyword)}&type=product",
-        "total_results": total,
-        "count": len(products),
-        "products": products,
-        "note": (
-            "Values come from public Telex.pk search pages, Shopify product JSON and product page HTML. "
-            "Fields not published remain null or empty. Each product is enriched individually, "
-            "so large limits take longer."
-        ),
-    }
+    response = {"success": True, "platform": PLATFORM, "source": BASE_URL, "keyword": keyword,
+                "search_url": f"{SEARCH_URL}?q={quote(keyword)}&type=product",
+                "total_results": total, "count": len(products), "products": products,
+                "note": "Only products whose title matches the keyword are returned. "
+                        "Fields not published remain null or empty."}
+    if products:
+        cache_set(cache_key, response)
+    return response
 
 
 if __name__ == "__main__":
     import uvicorn
-
     print("=" * 60)
-    print("TELEX.PK PRODUCT SEARCH API")
+    print("TELEX.PK PRODUCT SEARCH API (fast build)")
     print("Server: http://127.0.0.1:8000")
     print("Docs:   http://127.0.0.1:8000/docs")
     print("=" * 60)
-    uvicorn.run(app, host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run(app, host="127.0.0.1", port=8000, reload=False, workers=1)

@@ -1,10 +1,14 @@
 {
   "enabled": {
     "alfatah": true,
+    "chasevalue": true,
     "daraz": true,
+    "dwatson": true,
     "mega": true,
+    "metro": true,
     "naheed": true,
     "priceoye": true,
+    "shopive": true,
     "shopon": true,
     "telex": true
   }
