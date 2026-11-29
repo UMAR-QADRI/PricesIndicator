@@ -30,7 +30,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+try:
+    from Webscrappers._timeouts import navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import navigation_timeout_ms
+
 BASE_URL = "https://www.mega.pk/"
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
 
 FALLBACK_SEARCH_URLS = [
     "https://www.mega.pk/search/?q={kw}",
@@ -222,7 +228,7 @@ def _check_status(response, url):
         )
 
 
-def _wait_for_products(page, timeout=12000):
+def _wait_for_products(page, timeout=min(12000, NAVIGATION_TIMEOUT)):
     try:
         page.wait_for_selector("a[href*='_products/']", timeout=timeout)
     except PlaywrightTimeoutError:
@@ -305,7 +311,7 @@ def enrich_from_detail(page, product, attempts):
     """Open the product page: exact price, original price, discount, warranty."""
     url = product["url"]
     try:
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
         if resp and resp.status >= 400:
             attempts.append(f"detail: {url} -> {resp.status}")
             return
@@ -362,7 +368,7 @@ def fetch_and_parse(keyword, limit, details):
                     else route.continue_(),
                 )
                 page = context.new_page()
-                page.set_default_timeout(25000)
+                page.set_default_timeout(NAVIGATION_TIMEOUT)
 
                 result = None
                 try:

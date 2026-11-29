@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -6,9 +7,13 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
+    Text,
+    UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -237,4 +242,156 @@ class LoginEvent(Base):
         DateTime(timezone=True),
         default=utc_now,
         nullable=False,
+    )
+
+
+class Product(Base):
+    __tablename__ = "products"
+
+    __table_args__ = (
+        UniqueConstraint("identity_key", name="uq_products_identity_key"),
+        Index("ix_products_marketplace_name", "marketplace_name"),
+        Index("ix_products_scraper_name", "scraper_name"),
+        Index("ix_products_normalized_name", "normalized_product_name"),
+        Index("ix_products_last_fetched_at", "last_fetched_at"),
+        Index("ix_products_marketplace_identity", "marketplace_name", "marketplace_product_id"),
+        Index("ix_products_search_tokens", "search_tokens", postgresql_using="gin"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    identity_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    product_name: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_product_name: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    brand: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    variant: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    specifications: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attributes: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+
+    current_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    original_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    discount_percentage: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    price_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    marketplace_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    seller_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    product_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    marketplace_product_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    product_image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    additional_images: Mapped[list[object] | None] = mapped_column(JSONB, nullable=True)
+    availability: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    stock_status: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    rating: Mapped[Decimal | None] = mapped_column(Numeric(3, 2), nullable=True)
+    review_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    search_keyword: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scraper_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    search_tokens: Mapped[list[str] | None] = mapped_column(ARRAY(String(80)), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+    last_fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    reviews: Mapped[list["ProductReview"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan"
+    )
+    price_history: Mapped[list["ProductPriceHistory"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan"
+    )
+
+
+class ProductReview(Base):
+    __tablename__ = "product_reviews"
+
+    __table_args__ = (
+        Index("ix_product_reviews_product_id", "product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+    )
+    author: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    rating: Mapped[Decimal | None] = mapped_column(Numeric(3, 2), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    date: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    images: Mapped[list[object]] = mapped_column(JSONB, nullable=False, default=list)
+    source_review: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    product: Mapped["Product"] = relationship(back_populates="reviews")
+
+
+class ProductPriceHistory(Base):
+    __tablename__ = "product_price_history"
+
+    __table_args__ = (
+        Index("ix_product_price_history_product_observed", "product_id", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+    )
+    current_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    original_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    product: Mapped["Product"] = relationship(back_populates="price_history")
+
+
+class SearchCoverage(Base):
+    __tablename__ = "search_coverage"
+
+    __table_args__ = (
+        UniqueConstraint("identity_key", name="uq_search_coverage_identity"),
+        Index("ix_search_coverage_query", "search_keyword", "category"),
+        Index("ix_search_coverage_scraper", "scraper_name"),
+        Index("ix_search_coverage_fresh_until", "fresh_until"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    identity_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    search_keyword: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    scraper_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    product_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_success_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_empty_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_failed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    fresh_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )

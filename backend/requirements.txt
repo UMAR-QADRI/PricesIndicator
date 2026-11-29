@@ -12,6 +12,9 @@ httpx
 playwright
 beautifulsoup4
 lxml
+redis
+pytest
+pytest-asyncio
 
 
 # python -m pip install -r requirements.txt

@@ -47,6 +47,11 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import async_playwright
 
+try:
+    from Webscrappers._timeouts import http_timeout_ms, navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import http_timeout_ms, navigation_timeout_ms
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("scraper")
 
@@ -56,8 +61,8 @@ HTTP_FAST = os.environ.get("HTTP_FAST", "1") != "0"
 BLOCK_MARKERS = ("just a moment", "cf-chl", "attention required", "access denied", "captcha", "enable javascript and cookies")
 
 BASE_URL = "https://alfatah.pk"
-NAVIGATION_TIMEOUT = 30000
-HTTP_TIMEOUT = 20000
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
+HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
 SEARCH_WAVE = 4                 # search pages fetched in parallel
 MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel

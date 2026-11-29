@@ -2,7 +2,7 @@
   "enabled": {
     "alfatah": true,
     "chasevalue": true,
-    "daraz": true,
+    "daraz": false,
     "dwatson": true,
     "mega": true,
     "metro": true,

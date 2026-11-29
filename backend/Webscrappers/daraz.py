@@ -41,6 +41,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import async_playwright
 
+try:
+    from Webscrappers._timeouts import navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import navigation_timeout_ms
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("daraz")
 
@@ -53,7 +58,7 @@ DARAZ_BASE_URL = "https://www.daraz.pk"
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
 
-NAVIGATION_TIMEOUT = 30000
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
 MAX_SEARCH_PAGES = 10
 SEARCH_WAVE = 3
 DEFAULT_REVIEW_LIMIT = 20

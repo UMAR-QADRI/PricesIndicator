@@ -37,6 +37,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import async_playwright
 
+try:
+    from Webscrappers._timeouts import http_timeout_ms, navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import http_timeout_ms, navigation_timeout_ms
+
 BASE_URL = "https://shopon.pk"
 SEARCH_URL = f"{BASE_URL}/?dispatch=products.search&search_performed=Y"
 PLATFORM = "Shopon"
@@ -47,6 +52,8 @@ SEARCH_WAVE = 3
 MAX_HTTP = 8
 MAX_BROWSER_PAGES = 3
 CACHE_TTL = 300
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
+HTTP_TIMEOUT = http_timeout_ms()
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
@@ -518,7 +525,7 @@ async def fetch_html(url: str) -> Optional[str]:
     """Plain HTTP through the browser's cookie jar. None if blocked / failed."""
     async with STATE["http_sem"]:
         try:
-            r = await STATE["context"].request.get(url, headers=HEADERS, timeout=20000)
+            r = await STATE["context"].request.get(url, headers=HEADERS, timeout=HTTP_TIMEOUT)
             if r.status >= 400:
                 return None
             return await r.text()
@@ -530,7 +537,7 @@ async def browser_html(url: str, wait_selector: str) -> Optional[str]:
     async with STATE["page_sem"]:
         page = await STATE["context"].new_page()
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
             try:
                 await page.wait_for_selector(wait_selector, timeout=8000, state="attached")
             except Exception:

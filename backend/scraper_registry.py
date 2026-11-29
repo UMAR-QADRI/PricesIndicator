@@ -4,14 +4,31 @@ import asyncio
 import importlib
 import inspect
 import json
+import logging
 import sys
 import threading
+import time
+import traceback
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import HTTPException
+from fastapi.params import Param
 from starlette.concurrency import run_in_threadpool
+
+from scraper_timeouts import (
+    http_timeout_ms,
+    max_concurrent_scrapers,
+    navigation_timeout_ms,
+    scraper_max_retries,
+    scraper_timeout_seconds,
+    search_request_timeout_seconds,
+)
+
+if sys.platform == "win32" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
+    asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 BACKEND_DIR = Path(__file__).resolve().parent
 WEBSCRAPERS_DIR = BACKEND_DIR / "Webscrappers"
@@ -19,7 +36,29 @@ SETTINGS_PATH = BACKEND_DIR / "scraper_settings.json"
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 10
-MAX_CONCURRENT_SCRAPERS = 3
+MAX_CONCURRENT_SCRAPERS = max_concurrent_scrapers()
+SCRAPER_TIMEOUT_SECONDS = scraper_timeout_seconds()
+SEARCH_REQUEST_TIMEOUT_SECONDS = search_request_timeout_seconds()
+SCRAPER_NAVIGATION_TIMEOUT_MS = navigation_timeout_ms()
+SCRAPER_HTTP_TIMEOUT_MS = http_timeout_ms()
+SCRAPER_MAX_RETRIES = scraper_max_retries()
+
+TRANSIENT_ERROR_MARKERS = (
+    "timeout",
+    "timed out",
+    "noneType",
+    "object has no attribute",
+    "event loop is closed",
+    "connection closed",
+    "closed pipe",
+    "disconnected",
+    "temporarily",
+    "502",
+    "503",
+    "504",
+)
+
+logger = logging.getLogger("prices_indicator.scrapers")
 
 KNOWN_SCRAPERS: dict[str, dict[str, str]] = {
     "alfatah": {"name": "Al-Fatah"},
@@ -98,6 +137,72 @@ _enabled: dict[str, bool] = {}
 _module_state_ready: set[str] = set()
 
 
+@dataclass
+class ModuleRuntime:
+    module_name: str
+    context_manager: Any
+    loop: asyncio.AbstractEventLoop
+    healthy: bool = True
+
+
+_runtimes: dict[str, ModuleRuntime] = {}
+_scraper_locks: dict[str, asyncio.Lock] = {}
+_playwright_loop: asyncio.AbstractEventLoop | None = None
+_playwright_thread: threading.Thread | None = None
+_playwright_loop_lock = threading.Lock()
+
+
+def _new_subprocess_capable_loop() -> asyncio.AbstractEventLoop:
+    if sys.platform == "win32" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
+        return asyncio.WindowsProactorEventLoopPolicy().new_event_loop()
+    return asyncio.new_event_loop()
+
+
+def _playwright_loop_runner(loop: asyncio.AbstractEventLoop) -> None:
+    asyncio.set_event_loop(loop)
+    loop.run_forever()
+
+
+def _ensure_playwright_loop() -> asyncio.AbstractEventLoop:
+    global _playwright_loop, _playwright_thread
+
+    with _playwright_loop_lock:
+        if _playwright_loop is not None and _playwright_loop.is_running():
+            return _playwright_loop
+
+        loop = _new_subprocess_capable_loop()
+        thread = threading.Thread(
+            target=_playwright_loop_runner,
+            args=(loop,),
+            name="prices-indicator-playwright",
+            daemon=True,
+        )
+        _playwright_loop = loop
+        _playwright_thread = thread
+        thread.start()
+
+        deadline = time.monotonic() + 10
+        while not loop.is_running():
+            if not thread.is_alive():
+                raise RuntimeError("Playwright runtime loop exited during startup.")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Playwright runtime loop did not start in time.")
+            time.sleep(0.01)
+
+        logger.info(
+            "playwright_runtime_loop_started loop=%s subprocess_support=%s",
+            type(loop).__name__,
+            not sys.platform == "win32" or isinstance(loop, asyncio.ProactorEventLoop),
+        )
+        return loop
+
+
+async def _await_on_playwright_loop(factory: Callable[[], Any]) -> Any:
+    loop = _ensure_playwright_loop()
+    future = asyncio.run_coroutine_threadsafe(factory(), loop)
+    return await asyncio.wrap_future(future)
+
+
 def initialize_registry() -> None:
     global _initialized
 
@@ -149,6 +254,13 @@ def set_scraper_enabled(scraper_id: str, enabled: bool) -> dict[str, Any]:
             _enabled[scraper_id] = previous
             raise
 
+    try:
+        from cache_service import bump_repository_version
+
+        bump_repository_version()
+    except Exception:
+        pass
+
     scraper = _loaded[scraper_id]
     return {
         "id": scraper.definition.id,
@@ -175,50 +287,157 @@ async def search_scrapers(
     runnable: list[LoadedScraper] = []
     results: dict[str, list[Any]] = {}
     errors: dict[str, str] = {}
+    statuses: dict[str, str] = {}
+    durations: dict[str, float] = {}
 
     for scraper_id in selected:
         scraper = _loaded.get(scraper_id)
+        results[scraper_id] = []
 
         if scraper is None:
             errors[scraper_id] = "Unknown scraper."
+            statuses[scraper_id] = "unavailable"
             continue
 
         if not enabled.get(scraper_id, True):
             errors[scraper_id] = "This scraper is disabled by the administrator."
+            statuses[scraper_id] = "disabled"
             continue
 
         if scraper.callable is None:
             errors[scraper_id] = "This scraper is currently unavailable."
+            statuses[scraper_id] = "unavailable"
             continue
 
+        statuses[scraper_id] = "pending"
         runnable.append(scraper)
 
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCRAPERS)
 
     async def run_scraper(
         scraper: LoadedScraper,
-    ) -> tuple[str, list[Any] | None, str | None]:
-        async with semaphore:
-            with _settings_lock:
-                is_enabled = _enabled.get(scraper.definition.id, True)
+    ) -> tuple[str, list[Any] | None, str | None, str, float]:
+        scraper_id = scraper.definition.id
+        scraper_lock = _get_scraper_lock(scraper_id)
 
-            if not is_enabled:
-                return (
-                    scraper.definition.id,
-                    None,
-                    "This scraper is disabled by the administrator.",
+        async with scraper_lock:
+            async with semaphore:
+                with _settings_lock:
+                    is_enabled = _enabled.get(scraper_id, True)
+
+                if not is_enabled:
+                    return (
+                        scraper_id,
+                        None,
+                        "This scraper is disabled by the administrator.",
+                        "disabled",
+                        0.0,
+                    )
+
+                started_at = datetime.now(timezone.utc).isoformat()
+                started = time.monotonic()
+                logger.info(
+                    "scraper_start scraper=%s keyword=%r function=%s limit=%s start=%s",
+                    scraper_id,
+                    keyword,
+                    scraper.definition.function,
+                    limit,
+                    started_at,
                 )
 
-            try:
-                products = await _execute_scraper(scraper, keyword, limit)
-                return scraper.definition.id, products, None
-            except Exception as exc:
-                return scraper.definition.id, None, _scraper_error_message(exc)
+                try:
+                    products, retried = await _run_scraper_with_retry(
+                        scraper, keyword, limit
+                    )
+                    status_value = (
+                        "partial"
+                        if retried
+                        else "success" if products else "empty"
+                    )
+                    elapsed = time.monotonic() - started
+                    logger.info(
+                        "scraper_finish scraper=%s keyword=%r status=%s "
+                        "normalized_products=%s duration=%.3fs end=%s",
+                        scraper_id,
+                        keyword,
+                        status_value,
+                        len(products),
+                        elapsed,
+                        datetime.now(timezone.utc).isoformat(),
+                    )
+                    if retried:
+                        return scraper_id, products, None, "partial", elapsed
+                    return scraper_id, products, None, (
+                        "success" if products else "empty"
+                    ), elapsed
+                except asyncio.TimeoutError:
+                    elapsed = time.monotonic() - started
+                    logger.exception(
+                        "scraper_finish scraper=%s keyword=%r status=timeout "
+                        "duration=%.3fs end=%s",
+                        scraper_id,
+                        keyword,
+                        elapsed,
+                        datetime.now(timezone.utc).isoformat(),
+                    )
+                    return (
+                        scraper_id,
+                        None,
+                        "This scraper took too long to respond.",
+                        "timeout",
+                        elapsed,
+                    )
+                except Exception as exc:
+                    elapsed = time.monotonic() - started
+                    logger.exception(
+                        "scraper_finish scraper=%s keyword=%r status=error "
+                        "exception_type=%s duration=%.3fs end=%s",
+                        scraper_id,
+                        keyword,
+                        type(exc).__name__,
+                        elapsed,
+                        datetime.now(timezone.utc).isoformat(),
+                    )
+                    return scraper_id, None, _scraper_error_message(exc), "error", elapsed
 
-    outcomes = await asyncio.gather(*(run_scraper(scraper) for scraper in runnable))
+    tasks: dict[asyncio.Task[Any], str] = {
+        asyncio.create_task(run_scraper(scraper)): scraper.definition.id
+        for scraper in runnable
+    }
 
-    for scraper_id, products, error in outcomes:
+    if tasks:
+        wait_kwargs: dict[str, Any] = {"return_when": asyncio.ALL_COMPLETED}
+        if SEARCH_REQUEST_TIMEOUT_SECONDS > 0:
+            wait_kwargs["timeout"] = SEARCH_REQUEST_TIMEOUT_SECONDS
+        done, pending = await asyncio.wait(tasks, **wait_kwargs)
+    else:
+        done, pending = set(), set()
+
+    for task in pending:
+        scraper_id = tasks[task]
+        task.cancel()
+        statuses[scraper_id] = "timeout"
+        errors[scraper_id] = "The overall search deadline was reached."
+        results[scraper_id] = []
+        durations[scraper_id] = 0.0
+
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    for task in done:
+        scraper_id = tasks[task]
+        try:
+            outcome = task.result()
+        except BaseException as exc:
+            logger.warning("Unexpected scraper task failure for %s: %s", scraper_id, exc)
+            statuses[scraper_id] = "error"
+            errors[scraper_id] = _scraper_error_message(exc)
+            continue
+
+        _, products, error, status_value, elapsed = outcome
         results[scraper_id] = products or []
+        statuses[scraper_id] = status_value
+        durations[scraper_id] = elapsed
         if error is not None:
             errors[scraper_id] = error
 
@@ -226,6 +445,8 @@ async def search_scrapers(
         "keyword": keyword,
         "results": results,
         "errors": errors,
+        "statuses": statuses,
+        "durations": durations,
     }
 
 
@@ -353,52 +574,159 @@ async def _execute_scraper(
     if function is None:
         raise RuntimeError("Scraper is unavailable.")
 
-    per_site_limit = max(1, min(limit, MAX_LIMIT))
-    payload = await run_in_threadpool(
-        _run_scraper_in_worker,
-        scraper,
+    args, kwargs = _build_call_args(scraper, keyword, limit)
+    started = time.monotonic()
+    module_name = getattr(scraper.module, "__name__", scraper.definition.module)
+    logger.info(
+        "scraper_invoke scraper=%s keyword=%r function=%s.%s args=%r kwargs=%r start=%s",
+        scraper.definition.id,
         keyword,
-        per_site_limit,
+        module_name,
+        scraper.definition.function,
+        args,
+        kwargs,
+        datetime.now(timezone.utc).isoformat(),
     )
 
-    products = _extract_products(payload)
-    products = [_normalize_product(scraper.definition, item) for item in products[:per_site_limit]]
+    browser_initialization = "not_required"
+    if scraper.definition.is_async or inspect.iscoroutinefunction(function):
+        if scraper.module is not None:
+            browser_initialization = await _await_on_playwright_loop(
+                lambda: _ensure_module_runtime_async(scraper.module)
+            )
+        payload = await _await_on_playwright_loop(lambda: function(*args, **kwargs))
+        if inspect.isawaitable(payload):
+            payload = await payload
+    else:
+        if scraper.module is not None:
+            browser_initialization = _ensure_module_runtime(scraper.module)
+        payload = await run_in_threadpool(function, *args, **kwargs)
+        if inspect.isawaitable(payload):
+            payload = await payload
+
+    _raise_for_scraper_payload(payload)
+    raw_products = _extract_products(payload)
+    products = [
+        _normalize_product(scraper.definition, item)
+        for item in raw_products
+    ]
+    logger.info(
+        "scraper_payload scraper=%s keyword=%r browser_initialization=%s "
+        "response_format=%s search_page_loaded=%s raw_products=%s "
+        "normalized_products=%s rejected_products=%s duration=%.3fs end=%s",
+        scraper.definition.id,
+        keyword,
+        browser_initialization,
+        _response_format(payload),
+        payload is not None,
+        len(raw_products),
+        len(products),
+        max(0, len(raw_products) - len(products)),
+        time.monotonic() - started,
+        datetime.now(timezone.utc).isoformat(),
+    )
     return products
 
 
-def _run_scraper_in_worker(
+def _response_format(payload: Any) -> str:
+    if isinstance(payload, list):
+        return "list"
+    if isinstance(payload, dict):
+        for key in ("products", "items", "data", "result"):
+            if isinstance(payload.get(key), list):
+                return f"dict.{key}"
+        return "dict"
+    if isinstance(payload, tuple):
+        return "tuple"
+    return "unexpected"
+
+
+def _raise_for_scraper_payload(payload: Any) -> None:
+    if isinstance(payload, dict):
+        if payload.get("success") is False:
+            message = (
+                payload.get("error")
+                or payload.get("message")
+                or "scraper reported an unsuccessful search"
+            )
+            raise RuntimeError(f"scraper reported failure: {message}")
+        if payload and not any(
+            isinstance(payload.get(key), list)
+            for key in ("products", "items", "data", "result")
+        ):
+            logger.warning(
+                "Unexpected scraper payload format: keys=%s",
+                sorted(str(key) for key in payload),
+            )
+
+
+async def _run_scraper_with_retry(
     scraper: LoadedScraper,
     keyword: str,
     limit: int,
-) -> Any:
-    module = scraper.module
-    function = scraper.callable
-    if function is None:
-        raise RuntimeError("Scraper is unavailable.")
+) -> tuple[list[Any], bool]:
+    attempts = SCRAPER_MAX_RETRIES + 1
+    last_error: BaseException | None = None
 
-    args, kwargs = _build_call_args(scraper, keyword, limit)
+    for attempt in range(attempts):
+        try:
+            execution = _execute_scraper(scraper, keyword, limit)
+            if SCRAPER_TIMEOUT_SECONDS > 0:
+                products = await asyncio.wait_for(
+                    execution, timeout=SCRAPER_TIMEOUT_SECONDS
+                )
+            else:
+                products = await execution
+            return products, attempt > 0
+        except asyncio.TimeoutError as exc:
+            last_error = exc
+            retryable = scraper.definition.is_async and attempt + 1 < attempts
+            if not retryable:
+                raise
+            logger.warning(
+                "Scraper %s timed out; retrying once with a fresh runtime",
+                scraper.definition.id,
+            )
+            if scraper.module is not None:
+                await _await_on_playwright_loop(
+                    lambda: _reset_module_runtime(scraper.module)
+                )
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 >= attempts or not _is_transient_error(exc):
+                raise
+            logger.warning(
+                "Scraper %s hit a transient error (%s); retrying once",
+                scraper.definition.id,
+                type(exc).__name__,
+            )
+            if scraper.module is not None:
+                await _await_on_playwright_loop(
+                    lambda: _reset_module_runtime(scraper.module)
+                )
 
-    if scraper.definition.is_async or inspect.iscoroutinefunction(function):
-        return asyncio.run(_run_async_call(module, function, args, kwargs))
+        await asyncio.sleep(0.2 * (attempt + 1))
 
-    if module is not None:
-        _ensure_module_runtime(module)
-    result = function(*args, **kwargs)
-    if inspect.isawaitable(result):
-        return asyncio.run(_run_awaitable(module, result))
-    return result
+    if last_error is not None:
+        raise last_error
+    return [], False
 
 
-async def _run_async_call(module: Any, function: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]) -> Any:
-    if module is not None:
-        await _ensure_module_runtime_async(module)
-    return await function(*args, **kwargs)
+def _get_scraper_lock(scraper_id: str) -> asyncio.Lock:
+    lock = _scraper_locks.get(scraper_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _scraper_locks[scraper_id] = lock
+    return lock
 
 
-async def _run_awaitable(module: Any, awaitable: Any) -> Any:
-    if module is not None:
-        await _ensure_module_runtime_async(module)
-    return await awaitable
+def _is_transient_error(exc: BaseException) -> bool:
+    if isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)):
+        return True
+    if isinstance(exc, HTTPException) and exc.status_code in (500, 502, 503, 504):
+        return True
+    text = f"{type(exc).__name__} {exc}"
+    return any(marker.lower() in text.lower() for marker in TRANSIENT_ERROR_MARKERS)
 
 
 def _build_call_args(
@@ -419,16 +747,19 @@ def _build_call_args(
             continue
 
         name = param.name
-        has_default = param.default is not inspect.Parameter.empty
+        raw_default = (
+            param.default.default if isinstance(param.default, Param) else param.default
+        )
+        has_default = raw_default is not inspect.Parameter.empty and raw_default is not Ellipsis
         if name == "keyword":
             kwargs["keyword"] = keyword
         elif name == "limit":
             kwargs["limit"] = limit
         elif name in {"include_reviews", "reviews", "details", "debug"}:
-            kwargs[name] = bool(param.default) if has_default and isinstance(param.default, bool) else False
+            kwargs[name] = bool(raw_default) if has_default else False
         elif name == "review_limit":
-            if has_default and isinstance(param.default, (int, float)):
-                kwargs[name] = max(0, min(int(param.default), limit))
+            if has_default and isinstance(raw_default, (int, float)):
+                kwargs[name] = max(0, min(int(raw_default), limit))
             else:
                 kwargs[name] = 0
         elif name == "diag":
@@ -451,7 +782,7 @@ def _build_call_args(
     return args, kwargs
 
 
-def _ensure_module_runtime(module: Any) -> None:
+def _ensure_module_runtime(module: Any) -> str:
     module_name = getattr(module, "__name__", "")
     with _state_lock:
         if module_name in _module_state_ready:
@@ -468,38 +799,14 @@ def _ensure_module_runtime(module: Any) -> None:
                 state[sem_name] = _DualSemaphore(default)
     with _state_lock:
         _module_state_ready.add(module_name)
+    return "ready"
 
 
-async def _ensure_module_runtime_async(module: Any) -> None:
-    module_name = getattr(module, "__name__", "")
+def _prepare_module_state(module: Any) -> dict[str, Any] | None:
     state = getattr(module, "STATE", None)
     if not isinstance(state, dict):
-        return
+        return None
 
-    with _state_lock:
-        if module_name in _module_state_ready and bool(state.get("browser") and state.get("context")):
-            return
-        if module_name in _module_state_ready and not any(k in state for k in ("browser", "context", "playwright")):
-            return
-
-    module_src = ""
-    try:
-        module_src = Path(getattr(module, "__file__", "") or "").read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        pass
-    needs_browser = any(k in state for k in ("browser", "context", "playwright"))
-    if not needs_browser:
-        needs_browser = any(
-            token in module_src
-            for token in (
-                "async_playwright",
-                "BrowserContext",
-                "block_route",
-                'STATE["browser"]',
-                "STATE['browser']",
-            )
-        ) and not getattr(module, "IS_API_ONLY", False)
-    # Ensure common semaphores/locks exist even if browser init fails.
     sem_defaults = {
         "page_sem": int(getattr(module, "MAX_BROWSER_PAGES", 5) or 5),
         "http_sem": int(getattr(module, "MAX_HTTP", 8) or 8),
@@ -511,59 +818,146 @@ async def _ensure_module_runtime_async(module: Any) -> None:
             continue
         implied = sem_name == "page_sem" and hasattr(module, "MAX_BROWSER_PAGES")
         implied = implied or (sem_name == "http_sem" and hasattr(module, "MAX_HTTP"))
-        implied = implied or (sem_name == "review_sem" and hasattr(module, "MAX_CONCURRENT_REVIEW_REQUESTS"))
+        implied = implied or (
+            sem_name == "review_sem"
+            and hasattr(module, "MAX_CONCURRENT_REVIEW_REQUESTS")
+        )
         if sem_name in state or implied:
             state[sem_name] = _DualSemaphore(default)
+
     if hasattr(module, "SESSION_LOCK") and getattr(module, "SESSION_LOCK") is None:
         try:
             setattr(module, "SESSION_LOCK", asyncio.Lock())
         except Exception:
             pass
 
-    has_browser = bool(state.get("browser") and state.get("context"))
-    if needs_browser and not has_browser:
-        try:
-            await _initialize_module_browser_state_async(module, state)
-        except Exception:
-            pass
-
-    with _state_lock:
-        _module_state_ready.add(module_name)
+    if hasattr(module, "NAVIGATION_TIMEOUT"):
+        setattr(module, "NAVIGATION_TIMEOUT", SCRAPER_NAVIGATION_TIMEOUT_MS)
+    if hasattr(module, "HTTP_TIMEOUT"):
+        setattr(module, "HTTP_TIMEOUT", SCRAPER_HTTP_TIMEOUT_MS)
+    return state
 
 
-async def _initialize_module_browser_state_async(module: Any, state: dict[str, Any]) -> None:
+def _browser_is_usable(
+    module_name: str,
+    state: dict[str, Any],
+    loop: asyncio.AbstractEventLoop,
+) -> bool:
+    browser = state.get("browser")
+    if browser is None or state.get("context") is None:
+        return False
     try:
-        from playwright.async_api import async_playwright
+        if not browser.is_connected():
+            return False
     except Exception:
-        return
+        return False
+    runtime = _runtimes.get(module_name)
+    return runtime is not None and runtime.loop is loop and runtime.healthy
 
-    try:
-        playwright = await async_playwright().start()
-        browser = await playwright.chromium.launch(
-            headless=True,
-            args=["--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox"],
-        )
-        context_kwargs: dict[str, Any] = {
-            "viewport": {"width": 1365, "height": 900},
-            "locale": "en-PK",
-            "user_agent": getattr(
-                module,
-                "USER_AGENT",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            ),
-        }
-        context = await browser.new_context(**context_kwargs)
-        block_route = getattr(module, "block_route", None)
-        if callable(block_route):
+
+async def _apply_context_timeouts(state: dict[str, Any]) -> None:
+    context = state.get("context")
+    if context is None:
+        return
+    for method_name in ("set_default_navigation_timeout", "set_default_timeout"):
+        method = getattr(context, method_name, None)
+        if callable(method):
             try:
-                await context.route("**/*", block_route)
+                await method(SCRAPER_NAVIGATION_TIMEOUT_MS)
             except Exception:
-                pass
+                logger.debug("Could not set Playwright %s", method_name, exc_info=True)
 
-        state.update({"playwright": playwright, "browser": browser, "context": context})
-    except Exception:
-        return
+
+async def _ensure_module_runtime_async(module: Any) -> str:
+    module_name = getattr(module, "__name__", "")
+    state = _prepare_module_state(module)
+    lifespan = getattr(module, "lifespan", None)
+    if state is None or not callable(lifespan):
+        return "not_required"
+
+    loop = asyncio.get_running_loop()
+    runtime = _runtimes.get(module_name)
+    if (
+        runtime is not None
+        and runtime.loop is loop
+        and runtime.healthy
+        and _browser_is_usable(module_name, state, loop)
+    ):
+        await _apply_context_timeouts(state)
+        return "reused"
+
+    if runtime is not None:
+        await _close_module_runtime(module_name)
+
+    try:
+        context_manager = lifespan(None)
+        await context_manager.__aenter__()
+    except Exception as exc:
+        detail = "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__)
+        )
+        logger.exception("Could not start Playwright runtime for %s", module_name)
+        raise RuntimeError(
+            f"Playwright runtime initialization failed for {module_name}: "
+            f"{type(exc).__name__}: {exc}\n{detail}"
+        ) from exc
+
+    _runtimes[module_name] = ModuleRuntime(
+        module_name=module_name,
+        context_manager=context_manager,
+        loop=loop,
+    )
+    await _apply_context_timeouts(state)
+    return "started"
+
+
+async def _reset_module_runtime(module: Any) -> None:
+    module_name = getattr(module, "__name__", "")
+    await _close_module_runtime(module_name)
+
+
+async def _close_module_runtime(module_name: str) -> None:
+    runtime = _runtimes.pop(module_name, None)
+    if runtime is not None:
+        try:
+            await runtime.context_manager.__aexit__(None, None, None)
+        except Exception:
+            logger.debug(
+                "Error while closing Playwright runtime for %s",
+                module_name,
+                exc_info=True,
+            )
+
+    loaded = _loaded.get(module_name)
+    module = getattr(loaded, "module", None)
+    state = getattr(module, "STATE", None)
+    if isinstance(state, dict):
+        for key in ("playwright", "browser", "context", "session"):
+            state.pop(key, None)
+
+
+async def _close_all_module_runtimes() -> None:
+    for module_name in list(_runtimes):
+        await _close_module_runtime(module_name)
+
+
+async def close_scraper_runtimes() -> None:
+    global _playwright_loop, _playwright_thread
+
+    loop = _playwright_loop
+    thread = _playwright_thread
+    if loop is not None and loop.is_running():
+        await _await_on_playwright_loop(_close_all_module_runtimes)
+        loop.call_soon_threadsafe(loop.stop)
+        if thread is not None:
+            thread.join(timeout=10)
+        if thread is not None and not thread.is_alive():
+            loop.close()
+        _playwright_loop = None
+        _playwright_thread = None
+    else:
+        await _close_all_module_runtimes()
+    _scraper_locks.clear()
 
 
 def _extract_products(payload: Any) -> list[Any]:
@@ -637,15 +1031,39 @@ def _normalize_product(definition: ScraperDefinition, item: Any) -> Any:
 
 
 def _scraper_error_message(exc: Exception) -> str:
-    if not isinstance(exc, HTTPException):
-        return "The scraper failed. Please try again."
+    if isinstance(exc, asyncio.TimeoutError):
+        return "The scraper timed out before returning results."
 
-    detail = exc.detail
+    if isinstance(exc, HTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            message = detail.get("message") or detail.get("error")
+            suffix = f" ({message})" if message else ""
+            return f"Marketplace HTTP error {exc.status_code}{suffix}"[:500]
+        if isinstance(detail, str) and detail.strip():
+            return f"Marketplace HTTP error {exc.status_code}: {detail.strip()}"[:500]
+        return f"Marketplace HTTP error {exc.status_code}"
 
-    if isinstance(detail, str) and detail.strip():
-        return detail.strip()[:500]
+    text = str(exc).strip()
+    if isinstance(exc, KeyError):
+        missing = text.strip("'") or "unknown"
+        if missing in {"context", "browser", "playwright", "session"}:
+            return f"Browser runtime was unavailable ({missing})."
+        return f"Scraper integration error: missing {missing}."
 
-    if detail is not None:
-        return json.dumps(detail, default=str)[:500]
+    if isinstance(exc, RuntimeError) and "Browser runtime initialization failed" in text:
+        return text
 
-    return "The scraper failed. Please try again."
+    lowered = text.lower()
+    if any(
+        marker in lowered
+        for marker in ("event loop", "closed pipe", "noneType", "playwright", "browser")
+    ):
+        return f"Browser lifecycle error ({type(exc).__name__})."
+    if any(marker in lowered for marker in ("timed out", "timeout", "navigation")):
+        return "Navigation timeout while loading marketplace results."
+    if isinstance(exc, (ConnectionError, OSError)):
+        return f"Network error while contacting the marketplace ({type(exc).__name__})."
+
+    summary = text[:200] if text else "no error message"
+    return f"Scraper implementation error ({type(exc).__name__}): {summary}"

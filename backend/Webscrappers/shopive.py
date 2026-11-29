@@ -47,10 +47,15 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import async_playwright
 
+try:
+    from Webscrappers._timeouts import http_timeout_ms, navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import http_timeout_ms, navigation_timeout_ms
+
 BASE_URL = "https://www.shophive.com"
 PLATFORM = "shophive"
-NAVIGATION_TIMEOUT = 30000
-HTTP_TIMEOUT = 20000
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
+HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
 SEARCH_WAVE = 4                 # search pages fetched in parallel
 MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel

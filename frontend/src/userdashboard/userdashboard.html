@@ -168,6 +168,23 @@
         </button>
       </form>
 
+      <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+        <label for="product-category" class="text-xs font-semibold uppercase tracking-widest text-slate-400">
+          Category
+        </label>
+        <select
+          id="product-category"
+          name="category"
+          [(ngModel)]="category"
+          [disabled]="searching"
+          class="w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20 disabled:opacity-60 sm:w-64"
+        >
+          <option *ngFor="let option of categoryOptions" [value]="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+
       <div class="mt-5">
         <div class="flex items-center justify-between gap-3">
           <p class="text-xs font-semibold uppercase tracking-widest text-slate-400">
@@ -251,7 +268,41 @@
           <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
           <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
         </svg>
-        Searching enabled scrapers. This can take a moment...
+        Searching applicable marketplaces. This can take a moment...
+      </div>
+
+      <div
+        *ngIf="!searching && searchedMarketplaces.length > 0"
+        class="flex flex-wrap items-center gap-2 text-xs text-slate-400"
+      >
+        <span class="font-semibold uppercase tracking-widest text-slate-500">
+          {{ lastCategoryLabel }}:
+        </span>
+        <span
+          *ngFor="let marketplace of searchedMarketplaces"
+          class="rounded-full border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-300"
+        >
+          {{ marketplace.name }}
+          <span class="text-slate-500">
+            · {{ scraperStatuses[marketplace.id] || 'database' }}
+            <ng-container *ngIf="scraperDurations[marketplace.id] !== undefined">
+              · {{ durationLabel(scraperDurations[marketplace.id]) }}
+            </ng-container>
+          </span>
+        </span>
+      </div>
+
+      <div
+        *ngIf="!searching && emptyScrapers.length > 0"
+        class="rounded-xl border border-white/10 bg-[#0c1d33] p-4 text-sm text-slate-300"
+      >
+        <h2 class="font-semibold text-slate-200">No matching data from these marketplaces</h2>
+        <ul class="mt-3 space-y-2">
+          <li *ngFor="let scraper of emptyScrapers" class="break-words">
+            <span class="font-medium text-slate-200">{{ scraper.name }}:</span>
+            The scraper completed successfully, but no relevant products were found for this keyword.
+          </li>
+        </ul>
       </div>
 
       <div
@@ -284,9 +335,14 @@
               <h2 class="text-lg font-semibold text-white">{{ group.scraper.name }}</h2>
               <p class="mt-1 text-xs text-slate-400">Results for "{{ lastKeyword }}"</p>
             </div>
-            <span class="w-fit rounded-lg border border-white/10 bg-[#071426] px-3 py-2 text-xs text-slate-300">
-              {{ group.products.length }} {{ group.products.length === 1 ? 'product' : 'products' }}
-            </span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span *ngIf="scraperStatuses[group.scraper.id]" class="w-fit rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-300">
+                {{ statusLabel(scraperStatuses[group.scraper.id]) }}
+              </span>
+              <span class="w-fit rounded-lg border border-white/10 bg-[#071426] px-3 py-2 text-xs text-slate-300">
+                {{ group.products.length }} {{ group.products.length === 1 ? 'product' : 'products' }}
+              </span>
+            </div>
           </div>
 
           <div class="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -310,16 +366,20 @@
               <div class="min-w-0 flex-1">
                 <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ group.scraper.name }}</p>
                 <h3 class="mt-1 break-words text-sm font-semibold leading-5 text-slate-100">{{ productTitle(product) }}</h3>
-                <p *ngIf="product.brand" class="mt-1 truncate text-xs text-slate-400">{{ product.brand }}</p>
+                <p *ngIf="productBrand(product) || productModel(product)" class="mt-1 truncate text-xs text-slate-400">
+                  {{ brandModel(product) }}
+                </p>
                 <div class="mt-3 flex flex-wrap items-center gap-2">
                   <span *ngIf="productPrice(product)" class="text-base font-semibold text-amber-300">{{ productPrice(product) }}</span>
                   <span *ngIf="hasOriginalPrice(product)" class="text-xs text-slate-500 line-through">{{ productOriginalPrice(product) }}</span>
-                  <span *ngIf="hasValue(product.discount)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">{{ product.discount }}</span>
+                  <span *ngIf="hasValue(product.discount)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">{{ asText(product.discount) }}</span>
+                  <span *ngIf="productSavings(product)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">Save {{ productSavings(product) }}</span>
                 </div>
                 <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">
-                  <span *ngIf="hasValue(product.rating)">★ {{ product.rating }}</span>
+                  <span *ngIf="hasValue(product.rating)">★ {{ asText(product.rating) }}</span>
                   <span *ngIf="hasValue(reviewCount(product))">{{ reviewCount(product) }} reviews</span>
-                  <span *ngIf="product.availability" class="break-words">{{ product.availability }}</span>
+                  <span *ngIf="product.availability" class="break-words">{{ asText(product.availability) }}</span>
+                  <span *ngIf="lastUpdated(product)" class="break-words">Updated {{ lastUpdated(product) }}</span>
                 </div>
                 <span class="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-amber-300">
                   {{ isSelectedProduct(product) ? 'Viewing details' : 'View details' }}
@@ -348,7 +408,7 @@
     aria-modal="true"
     aria-label="Product details"
   >
-    <div class="flex max-h-[92vh] w-full max-w-[900px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0c1d33] shadow-2xl shadow-black/40">
+    <div class="flex max-h-[92vh] w-full max-w-[980px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0c1d33] shadow-2xl shadow-black/40">
       <div class="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
         <div class="min-w-0">
           <p class="text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-400/90">{{ selectedScraperName }}</p>
@@ -365,7 +425,7 @@
       </div>
 
       <div class="overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
-        <section class="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+        <section class="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div class="rounded-xl border border-white/10 bg-[#071426] p-3">
             <img
               *ngIf="detailImage"
@@ -373,29 +433,42 @@
               [alt]="productTitle(selectedProduct)"
               loading="lazy"
               referrerpolicy="no-referrer"
-              class="h-64 w-full rounded-lg bg-white/5 object-contain p-2 sm:h-72"
+              class="h-64 w-full cursor-zoom-in rounded-lg bg-white/5 object-contain p-2 sm:h-72"
+              (click)="openLightbox(detailImage)"
             />
             <div *ngIf="!detailImage" class="flex h-64 items-center justify-center rounded-lg bg-white/5 text-sm text-slate-500 sm:h-72">No image available</div>
           </div>
 
           <div class="min-w-0">
             <div class="flex flex-wrap items-start gap-2">
-              <span *ngIf="hasValue(selectedProduct.availability)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ selectedProduct.availability }}</span>
-              <span *ngIf="hasValue(selectedProduct.brand)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ selectedProduct.brand }}</span>
-              <span *ngIf="hasValue(selectedProduct.discount)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 text-xs font-medium text-emerald-300">{{ selectedProduct.discount }}</span>
+              <span *ngIf="hasValue(selectedProduct.availability)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ asText(selectedProduct.availability) }}</span>
+              <span *ngIf="productBrand(selectedProduct)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ productBrand(selectedProduct) }}</span>
+              <span *ngIf="productModel(selectedProduct)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ productModel(selectedProduct) }}</span>
+              <span *ngIf="productCategory(selectedProduct)" class="rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">{{ productCategory(selectedProduct) }}</span>
+              <span *ngIf="hasValue(selectedProduct.discount)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 text-xs font-medium text-emerald-300">{{ asText(selectedProduct.discount) }}</span>
             </div>
 
-            <div class="mt-4 flex flex-wrap items-end gap-x-3 gap-y-1">
-              <p *ngIf="productPrice(selectedProduct)" class="text-3xl font-semibold tracking-tight text-amber-300">{{ productPrice(selectedProduct) }}</p>
-              <p *ngIf="hasOriginalPrice(selectedProduct)" class="pb-1 text-sm text-slate-500 line-through">{{ productOriginalPrice(selectedProduct) }}</p>
+            <div class="mt-4 rounded-xl border border-white/10 bg-[#071426] p-4">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">Current price</p>
+              <div class="mt-1 flex flex-wrap items-end gap-x-3 gap-y-1">
+                <p *ngIf="productPrice(selectedProduct)" class="text-3xl font-semibold tracking-tight text-amber-300">{{ productPrice(selectedProduct) }}</p>
+                <p *ngIf="hasOriginalPrice(selectedProduct)" class="pb-1 text-sm text-slate-500 line-through">{{ productOriginalPrice(selectedProduct) }}</p>
+                <span *ngIf="productSavings(selectedProduct)" class="pb-1 text-sm font-medium text-emerald-300">Save {{ productSavings(selectedProduct) }}</span>
+              </div>
             </div>
 
             <div class="mt-4 flex flex-wrap gap-3 text-sm text-slate-300">
               <div *ngIf="hasValue(selectedProduct.rating)" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2">
-                <span class="text-slate-500">Rating</span> <span class="font-medium text-amber-300">★ {{ selectedProduct.rating }}</span>
+                <span class="text-slate-500">Rating</span> <span class="font-medium text-amber-300">★ {{ asText(selectedProduct.rating) }}</span>
               </div>
               <div *ngIf="hasValue(reviewCount(selectedProduct))" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2">
                 <span class="text-slate-500">Reviews</span> <span class="font-medium text-slate-100">{{ reviewCount(selectedProduct) }}</span>
+              </div>
+              <div *ngIf="productSeller(selectedProduct)" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2">
+                <span class="text-slate-500">Seller</span> <span class="font-medium text-slate-100">{{ productSeller(selectedProduct) }}</span>
+              </div>
+              <div *ngIf="lastUpdated(selectedProduct)" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2">
+                <span class="text-slate-500">Updated</span> <span class="font-medium text-slate-100">{{ lastUpdated(selectedProduct) }}</span>
               </div>
             </div>
 
@@ -411,37 +484,53 @@
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 17 17 7M9 7h8v8"/></svg>
               </a>
             </div>
-
-            <dl class="mt-6 grid gap-3 sm:grid-cols-2">
-              <div *ngFor="let key of ['platform','website','source','sku','category','model']">
-                <div *ngIf="hasValue(selectedProduct[key])" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5">
-                  <dt class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ key }}</dt>
-                  <dd class="mt-1 break-words text-sm text-slate-200">{{ asText(selectedProduct[key]) }}</dd>
-                </div>
-              </div>
-            </dl>
           </div>
         </section>
 
-        <div class="mt-6 space-y-5">
-          <section *ngFor="let section of selectedProductSections" class="rounded-xl border border-white/10 bg-[#071426]/60 p-4 sm:p-5">
+        <div class="mt-6 grid gap-4 lg:grid-cols-2">
+          <details *ngIf="productSpecs(selectedProduct).length > 0" class="group rounded-xl border border-white/10 bg-[#071426]/60 p-4 sm:p-5">
+            <summary class="cursor-pointer list-none text-sm font-semibold uppercase tracking-wide text-slate-200 marker:hidden">
+              Specifications
+              <span class="float-right text-slate-500 transition group-open:rotate-180">⌄</span>
+            </summary>
+            <dl class="mt-4 grid gap-3 sm:grid-cols-2">
+              <div *ngFor="let spec of productSpecs(selectedProduct)" class="min-w-0 rounded-lg border border-white/10 bg-[#0c1d33] px-3 py-2.5">
+                <dt class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ spec.label }}</dt>
+                <dd class="mt-1 break-words text-sm text-slate-200">{{ spec.value }}</dd>
+              </div>
+            </dl>
+          </details>
+
+          <details *ngIf="productDescription(selectedProduct)" class="group rounded-xl border border-white/10 bg-[#071426]/60 p-4 sm:p-5">
+            <summary class="cursor-pointer list-none text-sm font-semibold uppercase tracking-wide text-slate-200 marker:hidden">
+              Description
+              <span class="float-right text-slate-500 transition group-open:rotate-180">⌄</span>
+            </summary>
+            <p class="mt-4 max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-300">{{ productDescription(selectedProduct) }}</p>
+          </details>
+
+          <section
+            *ngFor="let section of selectedProductSections"
+            class="rounded-xl border border-white/10 bg-[#071426]/60 p-4 sm:p-5"
+            [ngClass]="productSpecs(selectedProduct).length === 0 || productDescription(selectedProduct) ? '' : 'lg:col-span-2'"
+          >
             <h3 class="text-sm font-semibold uppercase tracking-wide text-slate-200">{{ section.title }}</h3>
             <div class="mt-4 grid gap-4 sm:grid-cols-2">
-              <div *ngFor="let entry of section.entries" [ngClass]="(entry.kind === 'list' || entry.kind === 'json' || entry.key === 'description') ? 'sm:col-span-2' : ''">
+              <div *ngFor="let entry of section.entries" [ngClass]="entry.kind === 'list' ? 'sm:col-span-2' : ''">
                 <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ entry.label }}</p>
-                <div class="mt-2 text-sm text-slate-200">
+                <div class="mt-2 break-words text-sm text-slate-200">
                   <a *ngIf="entry.kind === 'url' && hasValue(entry.value)" [href]="asText(entry.value)" target="_blank" rel="noopener noreferrer" class="break-all text-amber-300 hover:text-amber-200">{{ asText(entry.value) }}</a>
-                  <img *ngIf="entry.kind === 'image' && hasValue(entry.value)" [src]="asText(entry.value)" [alt]="entry.label" loading="lazy" referrerpolicy="no-referrer" class="max-h-56 w-full rounded-lg border border-white/10 bg-white/5 object-contain p-2" />
+                  <img *ngIf="entry.kind === 'image' && safeImageUrl(entry.value)" [src]="safeImageUrl(entry.value) || ''" [alt]="entry.label" loading="lazy" referrerpolicy="no-referrer" class="max-h-56 w-full rounded-lg border border-white/10 bg-white/5 object-contain p-2" />
                   <div *ngIf="entry.kind === 'list'" class="space-y-3">
                     <ng-container *ngFor="let item of asArray(entry.value)">
-                      <img *ngIf="isImageUrl(item)" [src]="asText(item)" [alt]="entry.label" loading="lazy" referrerpolicy="no-referrer" class="max-h-40 w-full rounded-lg border border-white/10 bg-white/5 object-contain p-2" />
-                      <div *ngIf="!isImageUrl(item) && isRecord(item)" class="rounded-lg border border-white/10 bg-[#0c1d33] p-3">
+                      <img *ngIf="safeImageUrl(item)" [src]="safeImageUrl(item) || ''" [alt]="entry.label" loading="lazy" referrerpolicy="no-referrer" class="max-h-40 w-full rounded-lg border border-white/10 bg-white/5 object-contain p-2" />
+                      <div *ngIf="!safeImageUrl(item) && isRecord(item)" class="rounded-lg border border-white/10 bg-[#0c1d33] p-3">
                         <div class="grid gap-2 sm:grid-cols-2">
                           <div *ngFor="let pair of objectEntries(item)" class="min-w-0">
-                            <p class="text-[11px] uppercase tracking-wide text-slate-500">{{ pair.key }}</p>
+                            <p class="text-[11px] uppercase tracking-wide text-slate-500">{{ labelForKey(pair.key) }}</p>
                             <div class="mt-1 break-words text-sm text-slate-300">
-                              <img *ngIf="isImageUrl(pair.value)" [src]="asText(pair.value)" alt="" loading="lazy" referrerpolicy="no-referrer" class="max-h-28 rounded border border-white/10 bg-white/5 object-contain" />
-                              <span *ngIf="!isImageUrl(pair.value)" class="whitespace-pre-wrap">{{ asText(pair.value) }}</span>
+                              <img *ngIf="safeImageUrl(pair.value)" [src]="safeImageUrl(pair.value) || ''" alt="" loading="lazy" referrerpolicy="no-referrer" class="max-h-28 rounded border border-white/10 bg-white/5 object-contain" />
+                              <span *ngIf="!safeImageUrl(pair.value)">{{ asText(pair.value) }}</span>
                             </div>
                           </div>
                         </div>
@@ -449,14 +538,104 @@
                       <p *ngIf="isSimpleValue(item)" class="whitespace-pre-wrap rounded-lg border border-white/10 bg-[#0c1d33] px-3 py-2 text-slate-300">{{ asText(item) }}</p>
                     </ng-container>
                   </div>
-                  <pre *ngIf="entry.kind === 'json'" class="overflow-x-auto whitespace-pre-wrap rounded-lg border border-white/10 bg-[#0c1d33] p-3 text-xs text-slate-300">{{ asText(entry.value) }}</pre>
                   <p *ngIf="entry.kind === 'text'" class="whitespace-pre-wrap break-words leading-6 text-slate-300">{{ asText(entry.value) }}</p>
                 </div>
               </div>
             </div>
           </section>
         </div>
+
+        <section class="mt-5 rounded-xl border border-white/10 bg-[#071426]/60 p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold uppercase tracking-wide text-slate-200">Reviews</h3>
+            <span *ngIf="hasValue(reviewCount(selectedProduct))" class="text-xs text-slate-400">{{ reviewCount(selectedProduct) }} total</span>
+          </div>
+
+          <p *ngIf="selectedReviews.length === 0" class="mt-4 text-sm text-slate-400">No reviews available for this product.</p>
+
+          <div class="mt-4 space-y-4">
+            <article *ngFor="let review of selectedReviews; let i = index" class="rounded-lg border border-white/10 bg-[#0c1d33] p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="break-words text-sm font-medium text-slate-100">{{ review.author || 'Anonymous review' }}</p>
+                  <p *ngIf="review.title" class="mt-0.5 break-words text-xs text-slate-400">{{ review.title }}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <span *ngIf="review.rating !== null" class="font-medium text-amber-300">★ {{ review.rating }}</span>
+                  <span *ngIf="review.date">{{ review.date }}</span>
+                </div>
+              </div>
+
+              <p *ngIf="review.text" class="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-300">{{ review.text }}</p>
+
+              <div *ngIf="reviewGallery(i).length > 0" class="mt-3 flex items-center gap-2">
+                <button
+                  *ngIf="reviewGallery(i).length > 1"
+                  type="button"
+                  (click)="moveReviewImage(i, -1)"
+                  class="shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-slate-300 transition hover:bg-white/10"
+                  aria-label="Previous review image"
+                >‹</button>
+                <button
+                  type="button"
+                  (click)="openLightbox(activeReviewImage(i))"
+                  class="min-w-0 rounded-lg border border-white/10 bg-white/5 p-1 transition hover:border-white/20"
+                  aria-label="View review image"
+                >
+                  <img
+                    [src]="activeReviewImage(i)"
+                    [alt]="review.title || 'Review image'"
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                    class="h-16 w-16 rounded-md object-cover sm:h-20 sm:w-20"
+                  />
+                </button>
+                <button
+                  *ngIf="reviewGallery(i).length > 1"
+                  type="button"
+                  (click)="moveReviewImage(i, 1)"
+                  class="shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-slate-300 transition hover:bg-white/10"
+                  aria-label="Next review image"
+                >›</button>
+                <span *ngIf="reviewGallery(i).length > 1" class="ml-1 text-xs text-slate-500">
+                  {{ (reviewGalleryIndex[i] || 0) + 1 }}/{{ reviewGallery(i).length }}
+                </span>
+                <div *ngIf="reviewGallery(i).length > 1" class="ml-auto flex gap-1">
+                  <button
+                    *ngFor="let image of reviewGallery(i); let imageIndex = index"
+                    type="button"
+                    (click)="selectReviewImage(i, imageIndex)"
+                    class="h-1.5 w-1.5 rounded-full transition"
+                    [ngClass]="(reviewGalleryIndex[i] || 0) === imageIndex ? 'bg-amber-300' : 'bg-slate-600'"
+                    [attr.aria-label]="'Show review image ' + (imageIndex + 1)"
+                  ></button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
       </div>
     </div>
+  </div>
+
+  <div
+    *ngIf="lightboxImage"
+    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
+    (click)="closeLightbox()"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Review image"
+  >
+    <button
+      type="button"
+      (click)="closeLightbox()"
+      class="absolute right-4 top-4 rounded-lg border border-white/20 bg-white/5 px-3 py-2 text-sm text-slate-200 hover:bg-white/10"
+    >Close</button>
+    <img
+      [src]="lightboxImage"
+      alt="Review image enlarged"
+      class="max-h-[88vh] max-w-full rounded-lg object-contain"
+      referrerpolicy="no-referrer"
+    />
   </div>
 </div>

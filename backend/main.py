@@ -1,11 +1,14 @@
+import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import secrets
+import sys
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import bcrypt
 from dotenv import load_dotenv
@@ -29,6 +32,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+if sys.platform == "win32" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
+    asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
+from cache_service import close_cache_client, get_cached_search, set_cached_search
+from category_service import category_label, get_applicable_scrapers, resolve_category
 from database import Base, engine, get_db
 from email_service import (
     EmailSendError,
@@ -39,12 +47,24 @@ from models import (
     LoginEvent,
     OTPChallenge,
     PasswordResetChallenge,
+    Product,
     User,
 )
+from product_normalizer import normalize_product
+from product_repository import (
+    coverage_identity,
+    coverage_is_fresh,
+    get_search_coverage,
+    record_search_coverage,
+    save_normalized_products,
+    search_relevant_products,
+)
 from rate_limit import rate_limiter
+from relevance import validate_products
 from scraper_registry import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
+    close_scraper_runtimes,
     get_scrapers,
     initialize_registry,
     search_scrapers,
@@ -53,6 +73,7 @@ from scraper_registry import (
 
 BACKEND_DIR = Path(__file__).resolve().parent
 load_dotenv(BACKEND_DIR / ".env")
+logger = logging.getLogger("prices_indicator.search")
 
 
 def _read_int_env(name: str, default: int) -> int | None:
@@ -116,6 +137,11 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 @app.on_event("startup")
 async def startup():
+    logger.info(
+        "event_loop startup_loop=%s policy=%s",
+        type(asyncio.get_running_loop()).__name__,
+        type(asyncio.get_event_loop_policy()).__name__,
+    )
     # create_all() creates missing tables but does not alter existing ones.
     # These idempotent statements add the admin user-management columns to
     # databases created by earlier versions without dropping any data.
@@ -139,6 +165,22 @@ async def startup():
                 "last_login_method VARCHAR(20)"
             )
         )
+        product_indexes = (
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_products_identity_key "
+            "ON products (identity_key)",
+            "CREATE INDEX IF NOT EXISTS ix_products_marketplace_name "
+            "ON products (marketplace_name)",
+            "CREATE INDEX IF NOT EXISTS ix_products_scraper_name "
+            "ON products (scraper_name)",
+            "CREATE INDEX IF NOT EXISTS ix_products_normalized_name "
+            "ON products (normalized_product_name)",
+            "CREATE INDEX IF NOT EXISTS ix_products_last_fetched_at "
+            "ON products (last_fetched_at)",
+            "CREATE INDEX IF NOT EXISTS ix_products_search_tokens "
+            "ON products USING GIN (search_tokens)",
+        )
+        for statement in product_indexes:
+            await connection.execute(text(statement))
 
     if not OTP_HMAC_SECRET:
         print(
@@ -148,6 +190,12 @@ async def startup():
         )
 
     await run_in_threadpool(initialize_registry)
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    await close_scraper_runtimes()
+    await close_cache_client()
 
 
 # ----------------------------
@@ -196,6 +244,7 @@ class AdminUserUpdateRequest(BaseModel):
 class ScraperSearchRequest(BaseModel):
     keyword: str = Field(min_length=1, max_length=120)
     scrapers: list[str] = Field(min_length=1, max_length=20)
+    category: str = Field(default="auto", max_length=80)
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
 
 
@@ -1863,6 +1912,7 @@ async def list_scrapers(
 async def search_scraper_products(
     data: ScraperSearchRequest,
     user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     keyword = data.keyword.strip()
 
@@ -1872,11 +1922,294 @@ async def search_scraper_products(
             detail="Enter a keyword to search.",
         )
 
-    return await search_scrapers(
-        keyword=keyword,
-        scraper_ids=data.scrapers,
-        limit=data.limit,
+    requested_scraper_ids = list(dict.fromkeys(data.scrapers))
+    limit = data.limit
+    category, category_source = resolve_category(keyword, data.category)
+    scraper_names = {scraper["id"]: scraper["name"] for scraper in get_scrapers()}
+    enabled_ids = {
+        scraper["id"] for scraper in get_scrapers() if scraper["enabled"]
+    }
+    applicable_ids = get_applicable_scrapers(
+        category, requested_scraper_ids, enabled_ids
     )
+    marketplaces = [
+        {"id": scraper_id, "name": scraper_names.get(scraper_id, scraper_id)}
+        for scraper_id in applicable_ids
+    ]
+    cache_options = {"category_source": category_source, "mode": "coverage"}
+
+    cached = await get_cached_search(
+        keyword, applicable_ids, limit, category, cache_options
+    )
+    if cached is not None:
+        logger.info(
+            "search_cache_hit keyword=%r category=%s scrapers=%s",
+            keyword,
+            category,
+            applicable_ids,
+        )
+        return cached
+
+    logger.info(
+        "search_start keyword=%r category=%s category_source=%s scrapers=%s limit=%s",
+        keyword,
+        category,
+        category_source,
+        applicable_ids,
+        limit,
+    )
+
+    if not applicable_ids:
+        return {
+            "keyword": keyword,
+            "category": category,
+            "category_label": category_label(category),
+            "category_source": category_source,
+            "marketplaces": [],
+            "results": {},
+            "errors": {},
+            "statuses": {},
+            "coverage": {},
+            "missing_scrapers": [],
+            "source": "none",
+            "persistence": {
+                "status": "not_applicable",
+                "saved": 0,
+                "verified": 0,
+                "failed": [],
+            },
+            "message": "No applicable enabled marketplaces are configured for this category.",
+        }
+
+    try:
+        database_results = await search_relevant_products(
+            db, keyword, applicable_ids, limit
+        )
+    except Exception:
+        logger.exception("PostgreSQL search failed; continuing with scrapers")
+        database_results = {}
+
+    try:
+        coverage = await get_search_coverage(
+            db, keyword, category, applicable_ids
+        )
+    except Exception:
+        logger.exception("PostgreSQL coverage lookup failed; all scrapers are missing")
+        coverage = {}
+
+    missing_ids: list[str] = []
+    for scraper_id in applicable_ids:
+        record = coverage.get(coverage_identity(keyword, category, scraper_id))
+        fresh = coverage_is_fresh(record)
+        if fresh and record is not None and record.status == "empty":
+            continue
+        if (
+            fresh
+            and record is not None
+            and record.status in {"success", "partial"}
+            and database_results.get(scraper_id)
+        ):
+            continue
+        missing_ids.append(scraper_id)
+
+    logger.info(
+        "search_coverage keyword=%r category=%s applicable=%s missing=%s",
+        keyword,
+        category,
+        applicable_ids,
+        missing_ids,
+    )
+
+    scraper_payload: dict[str, Any] = {
+        "keyword": keyword,
+        "results": {},
+        "errors": {},
+        "statuses": {},
+    }
+    if missing_ids:
+        try:
+            scraper_payload = await search_scrapers(
+                keyword=keyword,
+                scraper_ids=missing_ids,
+                limit=limit,
+            )
+        except Exception:
+            logger.exception("Scraper aggregation failed for keyword=%r", keyword)
+            scraper_payload = {
+                "keyword": keyword,
+                "results": {scraper_id: [] for scraper_id in missing_ids},
+                "errors": {
+                    scraper_id: "Scraper aggregation could not complete."
+                    for scraper_id in missing_ids
+                },
+                "statuses": {scraper_id: "error" for scraper_id in missing_ids},
+            }
+
+    validated_results: dict[str, list[dict[str, Any]]] = {}
+    raw_counts: dict[str, int] = {}
+    normalized_products: list[dict[str, Any]] = []
+
+    for scraper_id, products in scraper_payload.get("results", {}).items():
+        relevant, rejected = validate_products(
+            keyword,
+            products,
+            scraper_names.get(scraper_id, scraper_id),
+        )
+        raw_counts[scraper_id] = len(products)
+        logger.info(
+            "scraper_validation keyword=%r scraper=%s status=%s raw=%s valid=%s "
+            "rejected=%s error=%s",
+            keyword,
+            scraper_id,
+            scraper_payload.get("statuses", {}).get(scraper_id, "unknown"),
+            len(products),
+            len(relevant),
+            len(rejected),
+            scraper_payload.get("errors", {}).get(scraper_id, ""),
+        )
+        validated_results[scraper_id] = relevant
+        for product in relevant:
+            normalized_products.append(
+                normalize_product(
+                    product,
+                    scraper_id,
+                    scraper_names.get(scraper_id, scraper_id),
+                    keyword,
+                )
+            )
+
+    statuses = dict(scraper_payload.get("statuses", {}))
+    for scraper_id, relevant in validated_results.items():
+        if relevant and statuses.get(scraper_id) in {"error", "timeout", "empty"}:
+            statuses[scraper_id] = "partial"
+        if not relevant and statuses.get(scraper_id) in {"success", "partial"}:
+            statuses[scraper_id] = "empty"
+
+    persistence: dict[str, Any] = {
+        "status": "not_applicable",
+        "saved": 0,
+        "verified": 0,
+        "failed": [],
+    }
+    if normalized_products:
+        try:
+            persistence = await save_normalized_products(normalized_products)
+            persistence["status"] = (
+                "saved"
+                if persistence["failed"] == []
+                else "partial" if persistence["saved"] else "failed"
+            )
+        except Exception as exc:
+            logger.exception("Unable to save scraped products to PostgreSQL")
+            persistence = {
+                "status": "failed",
+                "saved": 0,
+                "verified": 0,
+                "failed": [
+                    {"title": None, "identity_key": None, "error": str(exc)}
+                ],
+            }
+
+    logger.info(
+        "persistence keyword=%r status=%s normalized=%s saved=%s verified=%s failed=%s",
+        keyword,
+        persistence["status"],
+        len(normalized_products),
+        persistence["saved"],
+        persistence["verified"],
+        len(persistence["failed"]),
+    )
+
+    coverage_statuses = dict(statuses)
+    if missing_ids and persistence["status"] == "failed":
+        for scraper_id in missing_ids:
+            if validated_results.get(scraper_id):
+                coverage_statuses[scraper_id] = "error"
+    try:
+        await record_search_coverage(
+            db, keyword, category, coverage_statuses, raw_counts
+        )
+    except Exception:
+        logger.exception("Unable to record marketplace coverage")
+
+    results = {
+        scraper_id: list(database_results.get(scraper_id, []))
+        for scraper_id in applicable_ids
+    }
+    for scraper_id, products in validated_results.items():
+        combined = list(results.get(scraper_id, [])) + products
+        seen_urls: set[str] = set()
+        unique: list[dict[str, Any]] = []
+        for product in combined:
+            url = str(product.get("product_url") or product.get("url") or "")
+            key = url or str(product.get("title") or "")
+            if key and key in seen_urls:
+                continue
+            if key:
+                seen_urls.add(key)
+            unique.append(product)
+        results[scraper_id] = unique[:limit]
+
+    errors = dict(scraper_payload.get("errors", {}))
+    final_statuses: dict[str, str] = {}
+    for scraper_id in applicable_ids:
+        if scraper_id in statuses:
+            final_statuses[scraper_id] = statuses[scraper_id]
+            continue
+        record = coverage.get(coverage_identity(keyword, category, scraper_id))
+        if record is not None and coverage_is_fresh(record):
+            final_statuses[scraper_id] = (
+                record.status if database_results.get(scraper_id) else "empty"
+            )
+        else:
+            final_statuses[scraper_id] = "database"
+
+    has_results = any(results.values())
+    if has_results and persistence["status"] == "failed":
+        message = "Products were retrieved, but PostgreSQL did not confirm the save."
+    elif has_results and persistence["status"] == "partial":
+        message = "Some products were retrieved, but not all were saved to PostgreSQL."
+    elif has_results:
+        message = ""
+    else:
+        message = "No matching products found."
+
+    payload: dict[str, Any] = {
+        "keyword": keyword,
+        "category": category,
+        "category_label": category_label(category),
+        "category_source": category_source,
+        "marketplaces": marketplaces,
+        "results": results,
+        "errors": errors,
+        "statuses": final_statuses,
+        "raw_counts": raw_counts,
+        "valid_counts": {
+            scraper_id: len(products)
+            for scraper_id, products in validated_results.items()
+        },
+        "durations": scraper_payload.get("durations", {}),
+        "coverage": {
+            scraper_id: {
+                "status": final_statuses.get(scraper_id),
+                "fresh": scraper_id not in missing_ids,
+                "searched_now": scraper_id in missing_ids,
+            }
+            for scraper_id in applicable_ids
+        },
+        "missing_scrapers": missing_ids,
+        "source": "database" if not missing_ids else (
+            "mixed" if database_results else "scrapers"
+        ),
+        "persistence": persistence,
+        "message": message,
+    }
+
+    if not errors and persistence["status"] in {"saved", "not_applicable"}:
+        await set_cached_search(
+            keyword, applicable_ids, limit, payload, category, cache_options
+        )
+    return payload
 
 
 @app.patch("/api/admin/scrapers/{scraper_id}")

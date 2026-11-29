@@ -98,10 +98,41 @@ export interface ScraperProduct {
   [key: string]: unknown;
 }
 
+export interface ScraperSearchPersistence {
+  status: string;
+  saved: number;
+  verified: number;
+  failed: Array<{ title: string | null; identity_key: string | null; error: string }>;
+}
+
+export interface ScraperMarketplace {
+  id: string;
+  name: string;
+}
+
+export interface ScraperCoverageEntry {
+  status?: string;
+  fresh?: boolean;
+  searched_now?: boolean;
+}
+
 export interface ScraperSearchResponse {
   keyword: string;
+  category?: string;
+  category_label?: string;
+  category_source?: string;
+  marketplaces?: ScraperMarketplace[];
   results: Record<string, ScraperProduct[]>;
   errors: Record<string, string>;
+  statuses?: Record<string, string>;
+  raw_counts?: Record<string, number>;
+  valid_counts?: Record<string, number>;
+  durations?: Record<string, number>;
+  coverage?: Record<string, ScraperCoverageEntry>;
+  missing_scrapers?: string[];
+  source?: string;
+  persistence?: ScraperSearchPersistence;
+  message?: string;
 }
 
 @Injectable({
@@ -317,11 +348,12 @@ export class AuthServ {
   searchScrapers(
     keyword: string,
     scrapers: string[],
+    category = 'auto',
     limit = 10
   ): Observable<ScraperSearchResponse> {
     return this.http.post<ScraperSearchResponse>(
       `${this.apiUrl}/api/scrapers/search`,
-      { keyword, scrapers, limit },
+      { keyword, scrapers, category, limit },
       { headers: this.getAuthHeaders() }
     );
   }

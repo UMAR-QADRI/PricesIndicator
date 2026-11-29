@@ -23,8 +23,13 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
+try:
+    from Webscrappers._timeouts import navigation_timeout_ms
+except ModuleNotFoundError:
+    from _timeouts import navigation_timeout_ms
+
 BASE_URL = "https://priceoye.pk"
-NAVIGATION_TIMEOUT = 45000
+NAVIGATION_TIMEOUT = navigation_timeout_ms()
 MAX_SEARCH_PAGES = 20
 MAX_CONCURRENT_PRODUCTS = 4
 MAX_REVIEWS = 100
