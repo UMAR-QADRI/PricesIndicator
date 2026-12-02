@@ -35,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 if sys.platform == "win32" and hasattr(asyncio, "WindowsProactorEventLoopPolicy"):
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from cache_service import close_cache_client, get_cached_search, set_cached_search
+from cache_service import close_cache_client, set_cached_search
 from category_service import category_label, get_applicable_scrapers, resolve_category
 from database import Base, engine, get_db
 from email_service import (
@@ -43,12 +43,20 @@ from email_service import (
     send_otp_email,
     send_password_reset_email,
 )
+from analytics_service import (
+    analytics_snapshot,
+    overview_snapshot,
+    record_scraper_executions,
+    record_search_event,
+    update_search_event_source,
+)
 from models import (
     LoginEvent,
     OTPChallenge,
     PasswordResetChallenge,
     Product,
     User,
+    WishlistItem,
 )
 from product_normalizer import normalize_product
 from product_repository import (
@@ -63,17 +71,45 @@ from rate_limit import rate_limiter
 from relevance import validate_products
 from scraper_registry import (
     DEFAULT_LIMIT,
+    MAX_CACHE_DAYS,
     MAX_LIMIT,
     close_scraper_runtimes,
     get_scrapers,
     initialize_registry,
     search_scrapers,
-    set_scraper_enabled,
+    update_scraper_settings,
 )
 
 BACKEND_DIR = Path(__file__).resolve().parent
 load_dotenv(BACKEND_DIR / ".env")
 logger = logging.getLogger("prices_indicator.search")
+
+
+def _database_cache_is_fresh(
+    products: list[dict[str, Any]],
+    cache_days: int,
+) -> bool:
+    if not products:
+        return False
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, cache_days))
+    for product in products:
+        value = product.get("last_fetched_at")
+        if value is None:
+            continue
+        try:
+            fetched_at = (
+                value
+                if isinstance(value, datetime)
+                else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            )
+            if fetched_at.tzinfo is None:
+                fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+            if fetched_at >= cutoff:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _read_int_env(name: str, default: int) -> int | None:
@@ -249,7 +285,18 @@ class ScraperSearchRequest(BaseModel):
 
 
 class ScraperStatusRequest(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    cache_days: int | None = Field(default=None, ge=1, le=MAX_CACHE_DAYS)
+
+
+class WishlistCreateRequest(BaseModel):
+    product_key: str = Field(min_length=1, max_length=2048)
+    title: str = Field(min_length=1, max_length=2000)
+    product_url: str | None = Field(default=None, max_length=4096)
+    image: str | None = Field(default=None, max_length=4096)
+    platform: str | None = Field(default=None, max_length=150)
+    price_text: str | None = Field(default=None, max_length=100)
+    product_data: dict[str, Any] = Field(default_factory=dict)
 
 
 # ----------------------------
@@ -258,6 +305,25 @@ class ScraperStatusRequest(BaseModel):
 
 def normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+def wishlist_item_key(product_key: str) -> str:
+    return hashlib.sha256(product_key.strip().encode("utf-8")).hexdigest()
+
+
+def wishlist_item_response(item: WishlistItem) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "item_key": item.item_key,
+        "product_key": item.product_key,
+        "title": item.title,
+        "product_url": item.product_url,
+        "image": item.image,
+        "platform": item.platform,
+        "price_text": item.price_text,
+        "product_data": item.product_data,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+    }
 
 
 def role_for_email(email: str) -> str:
@@ -1898,6 +1964,118 @@ async def delete_admin_user(
 
 
 # ----------------------------
+# Admin overview and analytics
+# ----------------------------
+
+@app.get("/admin/overview")
+async def get_admin_overview(
+    admin: Annotated[User, Depends(get_admin_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    return await overview_snapshot(db, get_scrapers())
+
+
+@app.get("/admin/analytics")
+async def get_admin_analytics(
+    admin: Annotated[User, Depends(get_admin_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    days: int = Query(30, ge=1, le=365),
+):
+    return await analytics_snapshot(db, get_scrapers(), days=days)
+
+
+# ----------------------------
+# Wishlist
+# ----------------------------
+
+@app.get("/api/wishlist")
+async def list_wishlist(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    result = await db.execute(
+        select(WishlistItem)
+        .where(WishlistItem.user_id == user.id)
+        .order_by(WishlistItem.created_at.desc(), WishlistItem.id.desc())
+    )
+    return {
+        "items": [
+            wishlist_item_response(item) for item in result.scalars().all()
+        ]
+    }
+
+
+@app.post("/api/wishlist", status_code=status.HTTP_201_CREATED)
+async def add_wishlist_item(
+    data: WishlistCreateRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    item_key = wishlist_item_key(data.product_key)
+    result = await db.execute(
+        select(WishlistItem).where(
+            WishlistItem.user_id == user.id,
+            WishlistItem.item_key == item_key,
+        )
+    )
+    existing = result.scalar_one_or_none()
+    if existing is not None:
+        return wishlist_item_response(existing)
+
+    item = WishlistItem(
+        user_id=user.id,
+        item_key=item_key,
+        product_key=data.product_key,
+        title=data.title,
+        product_url=data.product_url,
+        image=data.image,
+        platform=data.platform,
+        price_text=data.price_text,
+        product_data=data.product_data,
+    )
+    db.add(item)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        result = await db.execute(
+            select(WishlistItem).where(
+                WishlistItem.user_id == user.id,
+                WishlistItem.item_key == item_key,
+            )
+        )
+        existing = result.scalar_one_or_none()
+        if existing is None:
+            raise
+        return wishlist_item_response(existing)
+
+    await db.refresh(item)
+    return wishlist_item_response(item)
+
+
+@app.delete("/api/wishlist/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_wishlist_item(
+    item_id: int,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    result = await db.execute(
+        delete(WishlistItem).where(
+            WishlistItem.id == item_id,
+            WishlistItem.user_id == user.id,
+        )
+    )
+    if result.rowcount == 0:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Wishlist item not found.",
+        )
+    await db.commit()
+    return None
+
+
+# ----------------------------
 # Scraper search and settings
 # ----------------------------
 
@@ -1925,30 +2103,30 @@ async def search_scraper_products(
     requested_scraper_ids = list(dict.fromkeys(data.scrapers))
     limit = data.limit
     category, category_source = resolve_category(keyword, data.category)
-    scraper_names = {scraper["id"]: scraper["name"] for scraper in get_scrapers()}
+    scraper_catalog = get_scrapers()
+    scraper_names = {scraper["id"]: scraper["name"] for scraper in scraper_catalog}
+    scraper_cache_days = {
+        scraper["id"]: int(scraper.get("cache_days", 15))
+        for scraper in scraper_catalog
+    }
     enabled_ids = {
-        scraper["id"] for scraper in get_scrapers() if scraper["enabled"]
+        scraper["id"] for scraper in scraper_catalog if scraper["enabled"]
     }
     applicable_ids = get_applicable_scrapers(
         category, requested_scraper_ids, enabled_ids
     )
+    search_event_id: int | None = None
+    try:
+        search_event_id = await record_search_event(
+            db, user.id, keyword, category
+        )
+    except Exception:
+        logger.exception("Unable to record search analytics")
     marketplaces = [
         {"id": scraper_id, "name": scraper_names.get(scraper_id, scraper_id)}
         for scraper_id in applicable_ids
     ]
     cache_options = {"category_source": category_source, "mode": "coverage"}
-
-    cached = await get_cached_search(
-        keyword, applicable_ids, limit, category, cache_options
-    )
-    if cached is not None:
-        logger.info(
-            "search_cache_hit keyword=%r category=%s scrapers=%s",
-            keyword,
-            category,
-            applicable_ids,
-        )
-        return cached
 
     logger.info(
         "search_start keyword=%r category=%s category_source=%s scrapers=%s limit=%s",
@@ -1960,6 +2138,10 @@ async def search_scraper_products(
     )
 
     if not applicable_ids:
+        try:
+            await update_search_event_source(db, search_event_id, "none")
+        except Exception:
+            logger.exception("Unable to update search analytics")
         return {
             "keyword": keyword,
             "category": category,
@@ -2008,6 +2190,15 @@ async def search_scraper_products(
             and record is not None
             and record.status in {"success", "partial"}
             and database_results.get(scraper_id)
+        ):
+            continue
+        if (
+            record is None
+            and database_results.get(scraper_id)
+            and _database_cache_is_fresh(
+                database_results[scraper_id],
+                scraper_cache_days.get(scraper_id, 15),
+            )
         ):
             continue
         missing_ids.append(scraper_id)
@@ -2127,10 +2318,41 @@ async def search_scraper_products(
                 coverage_statuses[scraper_id] = "error"
     try:
         await record_search_coverage(
-            db, keyword, category, coverage_statuses, raw_counts
+            db,
+            keyword,
+            category,
+            coverage_statuses,
+            raw_counts,
+            scraper_cache_days,
         )
     except Exception:
         logger.exception("Unable to record marketplace coverage")
+
+    if missing_ids:
+        try:
+            await record_scraper_executions(
+                db,
+                search_event_id,
+                {
+                    scraper_id: coverage_statuses.get(scraper_id, "unknown")
+                    for scraper_id in missing_ids
+                },
+                raw_counts,
+                scraper_payload.get("durations", {}),
+            )
+        except Exception:
+            logger.exception("Unable to record scraper analytics")
+
+    cache_hit = bool(applicable_ids) and not missing_ids
+    result_source = (
+        "database"
+        if cache_hit
+        else "mixed" if database_results else "scrapers"
+    )
+    try:
+        await update_search_event_source(db, search_event_id, result_source)
+    except Exception:
+        logger.exception("Unable to update search analytics")
 
     results = {
         scraper_id: list(database_results.get(scraper_id, []))
@@ -2198,9 +2420,7 @@ async def search_scraper_products(
             for scraper_id in applicable_ids
         },
         "missing_scrapers": missing_ids,
-        "source": "database" if not missing_ids else (
-            "mixed" if database_results else "scrapers"
-        ),
+        "source": result_source,
         "persistence": persistence,
         "message": message,
     }
@@ -2218,8 +2438,18 @@ async def update_scraper_status(
     data: ScraperStatusRequest,
     admin: Annotated[User, Depends(get_admin_user)],
 ):
+    if data.enabled is None and data.cache_days is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide enabled or cache_days to update.",
+        )
+
     try:
-        return set_scraper_enabled(scraper_id, data.enabled)
+        return update_scraper_settings(
+            scraper_id,
+            enabled=data.enabled,
+            cache_days=data.cache_days,
+        )
     except KeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

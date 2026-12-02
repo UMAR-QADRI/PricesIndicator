@@ -7,3 +7,28 @@ body{
     width: 100%;
   overflow-x: hidden;
 }
+
+@keyframes pi-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pi-panel-in {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.pi-modal-backdrop {
+  animation: pi-fade-in 180ms ease-out;
+}
+
+.pi-modal-panel {
+  animation: pi-panel-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-modal-backdrop,
+  .pi-modal-panel {
+    animation: none;
+  }
+}

@@ -1,8 +1,21 @@
 {
+  "cache_days": {
+    "alfatah": 15,
+    "chasevalue": 15,
+    "daraz": 15,
+    "dwatson": 15,
+    "mega": 15,
+    "metro": 15,
+    "naheed": 15,
+    "priceoye": 15,
+    "shopive": 15,
+    "shopon": 15,
+    "telex": 15
+  },
   "enabled": {
     "alfatah": true,
     "chasevalue": true,
-    "daraz": false,
+    "daraz": true,
     "dwatson": true,
     "mega": true,
     "metro": true,

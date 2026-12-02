@@ -10,7 +10,9 @@ import {
 } from '@angular/forms';
 import { Router } from '@angular/router';
 import {
+  AdminAnalytics,
   AdminLoginHistory,
+  AdminOverview,
   AdminUser,
   AdminUserStatus,
   AdminUserUpdate,
@@ -19,6 +21,25 @@ import {
   ScraperInfo
 } from '../auth-serv';
 
+type AdminView = 'overview' | 'scrapers' | 'users' | 'analytics';
+
+interface UsageSegment {
+  id: string;
+  name: string;
+  count: number;
+  percentage: number;
+  dashArray: string;
+  dashOffset: number;
+  color: string;
+}
+
+interface ActivityPoint {
+  date: string;
+  count: number;
+  x: number;
+  y: number;
+}
+
 @Component({
   selector: 'app-admin-dashboard',
   standalone: true,
@@ -26,9 +47,34 @@ import {
   templateUrl: './admindashboard.html'
 })
 export class AdminDashboard implements OnInit {
+  readonly maxCacheDays = 3650;
+  activeView: AdminView = 'overview';
   user: AuthUser | null = null;
   loading = true;
   errorMessage = '';
+
+  overview: AdminOverview | null = null;
+  overviewLoading = false;
+  overviewError = '';
+
+  analytics: AdminAnalytics | null = null;
+  analyticsLoading = false;
+  analyticsError = '';
+  analyticsDays = 30;
+  readonly analyticsRangeOptions = [7, 30, 90];
+  private readonly usageColors = [
+    '#fbbf24',
+    '#f59e0b',
+    '#d97706',
+    '#fcd34d',
+    '#60a5fa',
+    '#34d399',
+    '#a78bfa',
+    '#f472b6',
+    '#22d3ee',
+    '#fb923c',
+    '#94a3b8'
+  ];
 
   users: AdminUser[] = [];
   usersLoading = false;
@@ -50,6 +96,8 @@ export class AdminDashboard implements OnInit {
   scraperActionId: string | null = null;
   scraperMessage = '';
   scraperActionError = '';
+  cacheDaysDraft: Record<string, number> = {};
+  cacheSaveId: string | null = null;
 
   editForm: FormGroup;
   editUser: AdminUser | null = null;
@@ -89,8 +137,10 @@ export class AdminDashboard implements OnInit {
       next: (response) => {
         this.user = response.user;
         this.loading = false;
+        this.loadOverview();
         this.loadUsers();
         this.loadScrapers();
+        this.loadAnalytics();
       },
       error: (error) => {
         this.loading = false;
@@ -108,6 +158,60 @@ export class AdminDashboard implements OnInit {
 
         this.errorMessage =
           'Unable to verify admin access. Please try again.';
+      }
+    });
+  }
+
+  setActiveView(view: AdminView): void {
+    this.activeView = view;
+    if (view === 'overview') {
+      this.loadOverview();
+    }
+    if (view === 'analytics' && !this.analytics) {
+      this.loadAnalytics();
+    }
+    if (view === 'users' && this.users.length === 0) {
+      this.loadUsers();
+    }
+    if (view === 'scrapers' && this.scrapers.length === 0) {
+      this.loadScrapers();
+    }
+  }
+
+  loadOverview(): void {
+    this.overviewLoading = true;
+    this.overviewError = '';
+
+    this.auth.getAdminOverview().subscribe({
+      next: (overview) => {
+        this.overview = overview;
+        this.overviewLoading = false;
+      },
+      error: (error) => {
+        this.overviewLoading = false;
+        this.overviewError = this.apiErrorMessage(
+          error,
+          'Unable to load the admin overview.'
+        );
+      }
+    });
+  }
+
+  loadAnalytics(): void {
+    this.analyticsLoading = true;
+    this.analyticsError = '';
+
+    this.auth.getAdminAnalytics(this.analyticsDays).subscribe({
+      next: (analytics) => {
+        this.analytics = analytics;
+        this.analyticsLoading = false;
+      },
+      error: (error) => {
+        this.analyticsLoading = false;
+        this.analyticsError = this.apiErrorMessage(
+          error,
+          'Unable to load scraper analytics.'
+        );
       }
     });
   }
@@ -167,6 +271,12 @@ export class AdminDashboard implements OnInit {
     this.auth.getScrapers().subscribe({
       next: (response) => {
         this.scrapers = response.scrapers;
+        this.cacheDaysDraft = Object.fromEntries(
+          response.scrapers.map((scraper) => [
+            scraper.id,
+            scraper.cache_days
+          ])
+        );
         this.scrapersLoading = false;
       },
       error: (error) => {
@@ -195,9 +305,12 @@ export class AdminDashboard implements OnInit {
         this.scrapers = this.scrapers.map((item) =>
           item.id === updated.id ? updated : item
         );
+        this.cacheDaysDraft[updated.id] = updated.cache_days;
         this.scraperMessage = `${updated.name} ${
           updated.enabled ? 'enabled' : 'disabled'
         } successfully.`;
+        this.loadOverview();
+        this.loadAnalytics();
       },
       error: (error) => {
         this.scraperActionId = null;
@@ -207,6 +320,143 @@ export class AdminDashboard implements OnInit {
         );
       }
     });
+  }
+
+  saveCacheDays(scraper: ScraperInfo): void {
+    if (this.cacheSaveId !== null) {
+      return;
+    }
+
+    const raw = Number(this.cacheDaysDraft[scraper.id]);
+    if (
+      !Number.isFinite(raw) ||
+      raw < 1 ||
+      raw > this.maxCacheDays ||
+      !Number.isInteger(raw)
+    ) {
+      this.scraperActionError =
+        `Cache duration must be a whole number between 1 and ${this.maxCacheDays} days.`;
+      return;
+    }
+
+    this.cacheSaveId = scraper.id;
+    this.scraperMessage = '';
+    this.scraperActionError = '';
+
+    this.auth.updateScraperSettings(scraper.id, { cache_days: raw }).subscribe({
+      next: (updated) => {
+        this.cacheSaveId = null;
+        this.scrapers = this.scrapers.map((item) =>
+          item.id === updated.id ? updated : item
+        );
+        this.cacheDaysDraft[updated.id] = updated.cache_days;
+        this.scraperMessage =
+          `${updated.name} cache now lasts ${updated.cache_days} days.`;
+        this.loadOverview();
+        this.loadAnalytics();
+      },
+      error: (error) => {
+        this.cacheSaveId = null;
+        this.scraperActionError = this.apiErrorMessage(
+          error,
+          'Unable to save the cache duration.'
+        );
+      }
+    });
+  }
+
+  setAnalyticsDays(days: number): void {
+    if (this.analyticsDays === days) {
+      return;
+    }
+    this.analyticsDays = days;
+    this.loadAnalytics();
+  }
+
+  get analyticsTotalExecutions(): number {
+    return this.analytics?.totals.total_executions ?? 0;
+  }
+
+  get usageSegments(): UsageSegment[] {
+    let offset = 0;
+    return (this.analytics?.distribution ?? []).map((item, index) => {
+      const percentage = this.analyticsTotalExecutions
+        ? (item.count / this.analyticsTotalExecutions) * 100
+        : 0;
+      const segment: UsageSegment = {
+        id: item.id,
+        name: item.name,
+        count: item.count,
+        percentage: Math.round(percentage * 10) / 10,
+        dashArray: `${percentage} ${100 - percentage}`,
+        dashOffset: -offset,
+        color: this.usageColors[index % this.usageColors.length]
+      };
+      offset += percentage;
+      return segment;
+    });
+  }
+
+  analyticsMaxExecutions(): number {
+    return Math.max(
+      1,
+      ...(this.analytics?.distribution ?? []).map((item) => item.count)
+    );
+  }
+
+  analyticsBarPercent(count: number): number {
+    return Math.max(
+      count > 0 ? 4 : 0,
+      Math.round((count / this.analyticsMaxExecutions()) * 100)
+    );
+  }
+
+  keywordBarPercent(count: number): number {
+    const max = Math.max(
+      1,
+      ...(this.analytics?.top_keywords ?? []).map((item) => item.count)
+    );
+    return Math.max(4, Math.round((count / max) * 100));
+  }
+
+  get activityPoints(): ActivityPoint[] {
+    const rows = this.analytics?.activity ?? [];
+    const maxCount = Math.max(1, ...rows.map((row) => row.count));
+    return rows.map((row, index) => ({
+      date: row.date,
+      count: row.count,
+      x: rows.length <= 1 ? 0 : (index / (rows.length - 1)) * 100,
+      y: 42 - (row.count / maxCount) * 34
+    }));
+  }
+
+  get activityPolyline(): string {
+    return this.activityPoints
+      .map((point) => `${point.x},${point.y}`)
+      .join(' ');
+  }
+
+  get activityAreaPolyline(): string {
+    const line = this.activityPolyline;
+    return line ? `0,44 ${line} 100,44` : '';
+  }
+
+  get activityPeak(): number {
+    return Math.max(
+      0,
+      ...(this.analytics?.activity ?? []).map((row) => row.count)
+    );
+  }
+
+  activityDateLabel(value: string): string {
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC'
+        });
   }
 
   goToPage(page: number): void {

@@ -360,6 +360,83 @@ class ProductPriceHistory(Base):
     product: Mapped["Product"] = relationship(back_populates="price_history")
 
 
+class SearchEvent(Base):
+    __tablename__ = "search_events"
+
+    __table_args__ = (
+        Index("ix_search_events_keyword_created", "keyword_normalized", "created_at"),
+        Index("ix_search_events_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    keyword: Mapped[str] = mapped_column(String(255), nullable=False)
+    keyword_normalized: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False, default="general")
+    result_source: Mapped[str] = mapped_column(String(30), nullable=False, default="unknown")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    executions: Mapped[list["ScraperExecution"]] = relationship(
+        back_populates="search_event", cascade="all, delete-orphan"
+    )
+
+
+class ScraperExecution(Base):
+    __tablename__ = "scraper_executions"
+
+    __table_args__ = (
+        Index("ix_scraper_executions_scraper_executed", "scraper_name", "executed_at"),
+        Index("ix_scraper_executions_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    search_event_id: Mapped[int] = mapped_column(
+        ForeignKey("search_events.id", ondelete="CASCADE"), nullable=False
+    )
+    scraper_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    product_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration_seconds: Mapped[float | None] = mapped_column(
+        Numeric(10, 3), nullable=True
+    )
+    executed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    search_event: Mapped["SearchEvent"] = relationship(back_populates="executions")
+
+
+class WishlistItem(Base):
+    __tablename__ = "wishlist_items"
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "item_key", name="uq_wishlist_user_item"),
+        Index("ix_wishlist_items_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    item_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    product_key: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    product_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    platform: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    price_text: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    product_data: Mapped[dict[str, object]] = mapped_column(
+        JSONB, nullable=False, default=dict
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+
 class SearchCoverage(Base):
     __tablename__ = "search_coverage"
 

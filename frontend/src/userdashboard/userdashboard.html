@@ -17,23 +17,38 @@
         </div>
       </a>
 
-      <button
-        type="button"
-        (click)="logout()"
-        class="inline-flex shrink-0 items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm text-slate-300 transition hover:border-rose-400/40 hover:text-rose-300 focus:outline-none focus:ring-2 focus:ring-rose-400/40 sm:px-4"
-      >
-        <svg
-          class="h-4 w-4"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          (click)="toggleWishlistSection()"
+          class="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm text-slate-300 transition hover:border-amber-400/40 hover:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400/40 sm:px-4"
+          [attr.aria-expanded]="wishlistOpen"
         >
-          <path d="M10 17l5-5-5-5M15 12H3" />
-          <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
-        </svg>
-        <span>Log out</span>
-      </button>
+          <svg class="h-4 w-4" viewBox="0 0 24 24" [attr.fill]="wishlistItems.length ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8">
+            <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z" />
+          </svg>
+          <span class="hidden sm:inline">Wishlist</span>
+          <span class="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs">{{ wishlistItems.length }}</span>
+        </button>
+
+        <button
+          type="button"
+          (click)="logout()"
+          class="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm text-slate-300 transition hover:border-rose-400/40 hover:text-rose-300 focus:outline-none focus:ring-2 focus:ring-rose-400/40 sm:px-4"
+        >
+          <svg
+            class="h-4 w-4"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+          >
+            <path d="M10 17l5-5-5-5M15 12H3" />
+            <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
+          </svg>
+          <span>Log out</span>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -138,6 +153,25 @@
         />
 
         <button
+          type="button"
+          (click)="openFilters()"
+          [disabled]="searching"
+          class="relative inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 bg-[#071426] px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-amber-400/40 hover:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label="Open search filters"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 6h16M7 12h10M10 18h4" />
+          </svg>
+          <span class="hidden sm:inline">Filters</span>
+          <span
+            *ngIf="activeFilterCount > 0"
+            class="rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-[#071426]"
+          >
+            {{ activeFilterCount }}
+          </span>
+        </button>
+
+        <button
           type="submit"
           [disabled]="searching || scrapersLoading || scrapers.length === 0"
           class="inline-flex items-center justify-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-5 py-3 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20 focus:outline-none focus:ring-2 focus:ring-amber-400/40 disabled:cursor-not-allowed disabled:opacity-50"
@@ -168,83 +202,54 @@
         </button>
       </form>
 
-      <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-        <label for="product-category" class="text-xs font-semibold uppercase tracking-widest text-slate-400">
-          Category
-        </label>
-        <select
-          id="product-category"
-          name="category"
-          [(ngModel)]="category"
-          [disabled]="searching"
-          class="w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20 disabled:opacity-60 sm:w-64"
-        >
-          <option *ngFor="let option of categoryOptions" [value]="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+      <div
+        *ngIf="activeFilterCount > 0"
+        class="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-300"
+      >
+        <span class="font-semibold uppercase tracking-widest text-slate-500">Active</span>
+        <span class="rounded-full border border-amber-400/20 bg-amber-400/10 px-2.5 py-1 text-amber-200">
+          {{ activeCategoryLabel }}
+        </span>
+        <span class="rounded-full border border-white/10 bg-[#071426] px-2.5 py-1">
+          {{ selectedMarketplaceLabel }}
+        </span>
+        <span *ngIf="appliedPriceLabel" class="rounded-full border border-white/10 bg-[#071426] px-2.5 py-1">
+          {{ appliedPriceLabel }}
+        </span>
+        <span *ngIf="targetBudget !== null" class="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 text-emerald-200">
+          Target PKR {{ targetBudgetLabel }}
+        </span>
       </div>
 
-      <div class="mt-5">
-        <div class="flex items-center justify-between gap-3">
-          <p class="text-xs font-semibold uppercase tracking-widest text-slate-400">
-            Marketplaces
-          </p>
-
-          <span *ngIf="!scrapersLoading && !scrapersError && scrapers.length > 0" class="text-xs text-slate-500">
-            {{ selectedScraperIds.length }} of {{ scrapers.length }} selected
-          </span>
-        </div>
-
-        <div *ngIf="scrapersLoading" class="mt-3 flex items-center gap-2 text-sm text-slate-400">
-          <svg class="h-4 w-4 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
-            <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-          </svg>
-          Loading scrapers...
-        </div>
-
-        <div
-          *ngIf="scrapersError"
-          role="alert"
-          class="mt-3 flex flex-col gap-3 rounded-lg border border-rose-400/25 bg-rose-400/5 p-3 text-sm text-rose-200 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <span>{{ scrapersError }}</span>
-          <button
-            type="button"
-            (click)="loadScrapers()"
-            class="w-fit rounded-lg border border-rose-400/30 px-3 py-2 hover:bg-rose-400/10"
-          >
-            Try again
-          </button>
-        </div>
-
-        <p
-          *ngIf="!scrapersLoading && !scrapersError && scrapers.length === 0"
-          class="mt-3 rounded-lg border border-white/10 bg-[#071426] p-3 text-sm text-slate-400"
-        >
-          No scrapers are available right now. Please try again later.
-        </p>
-
-        <div *ngIf="scrapers.length > 0" class="mt-3 flex flex-wrap gap-2">
-          <label
-            *ngFor="let scraper of scrapers"
-            class="inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition"
-            [ngClass]="isScraperSelected(scraper.id)
-              ? 'border-amber-400/30 bg-amber-400/10 text-amber-200'
-              : 'border-white/10 bg-[#071426] text-slate-300 hover:border-white/20'"
-          >
-            <input
-              type="checkbox"
-              [checked]="isScraperSelected(scraper.id)"
-              (change)="toggleScraper(scraper.id, $event)"
-              [disabled]="searching"
-              class="h-4 w-4 rounded border-white/20 bg-[#071426] text-amber-400 focus:ring-amber-400/40"
-            />
-            {{ scraper.name }}
-          </label>
-        </div>
+      <div *ngIf="scrapersLoading" class="mt-4 flex items-center gap-2 text-sm text-slate-400">
+        <svg class="h-4 w-4 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        Loading marketplaces...
       </div>
+
+      <div
+        *ngIf="scrapersError"
+        role="alert"
+        class="mt-4 flex flex-col gap-3 rounded-lg border border-rose-400/25 bg-rose-400/5 p-3 text-sm text-rose-200 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <span>{{ scrapersError }}</span>
+        <button
+          type="button"
+          (click)="loadScrapers()"
+          class="w-fit rounded-lg border border-rose-400/30 px-3 py-2 hover:bg-rose-400/10"
+        >
+          Try again
+        </button>
+      </div>
+
+      <p
+        *ngIf="!scrapersLoading && !scrapersError && scrapers.length === 0"
+        class="mt-4 rounded-lg border border-white/10 bg-[#071426] p-3 text-sm text-slate-400"
+      >
+        No marketplaces are available right now. Please try again later.
+      </p>
 
       <p
         *ngIf="searchError"
@@ -253,6 +258,116 @@
       >
         {{ searchError }}
       </p>
+    </section>
+
+    <!-- Wishlist -->
+    <section
+      *ngIf="user && !loading && wishlistOpen"
+      class="mt-6 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+        <div>
+          <h2 class="flex items-center gap-2 font-semibold text-white">
+            <svg class="h-5 w-5 text-amber-300" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z" />
+            </svg>
+            Wishlist
+          </h2>
+          <p class="mt-1 text-xs text-slate-400">
+            Your saved products stay available after signing out.
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2 text-xs text-slate-300">
+            {{ wishlistItems.length }} saved
+          </span>
+          <button
+            type="button"
+            (click)="toggleWishlistSection()"
+            class="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300 transition hover:bg-white/5"
+          >
+            Hide
+          </button>
+        </div>
+      </div>
+
+      <p
+        *ngIf="wishlistError"
+        role="alert"
+        class="mt-4 rounded-lg border border-rose-400/25 bg-rose-400/5 p-3 text-sm text-rose-200"
+      >
+        {{ wishlistError }}
+      </p>
+
+      <div *ngIf="wishlistLoading" class="mt-4 flex items-center gap-2 text-sm text-slate-400">
+        <svg class="h-4 w-4 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        Loading wishlist...
+      </div>
+
+      <p
+        *ngIf="!wishlistLoading && wishlistItems.length === 0"
+        class="mt-4 rounded-lg border border-white/10 bg-[#071426] p-4 text-sm text-slate-400"
+      >
+        Your wishlist is empty. Use the heart on any product to save it.
+      </p>
+
+      <div *ngIf="!wishlistLoading && wishlistItems.length > 0" class="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <article
+          *ngFor="let item of wishlistItems"
+          class="relative flex min-w-0 gap-4 rounded-xl border border-white/10 bg-[#071426] p-4"
+        >
+          <img
+            *ngIf="wishlistImage(item)"
+            [src]="wishlistImage(item)"
+            [alt]="item.title"
+            loading="lazy"
+            referrerpolicy="no-referrer"
+            class="h-24 w-20 shrink-0 rounded-lg border border-white/10 bg-white/5 object-contain p-1"
+          />
+          <div class="min-w-0 flex-1">
+            <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ item.platform || 'Saved product' }}</p>
+            <button
+              type="button"
+              (click)="selectWishlistItem(item)"
+              class="mt-1 line-clamp-2 break-words text-left text-sm font-semibold leading-5 text-slate-100 transition hover:text-amber-200"
+            >
+              {{ item.title }}
+            </button>
+            <p *ngIf="wishlistPrice(item)" class="mt-2 text-sm font-semibold text-amber-300">{{ wishlistPrice(item) }}</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                (click)="selectWishlistItem(item)"
+                class="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300 transition hover:bg-white/5"
+              >
+                Details
+              </button>
+              <a
+                *ngIf="wishlistUrl(item)"
+                [href]="wishlistUrl(item)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="rounded-lg border border-amber-400/25 bg-amber-400/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20"
+              >
+                Open
+              </a>
+            </div>
+          </div>
+          <button
+            type="button"
+            (click)="removeWishlistItem(item, $event)"
+            class="absolute right-2 top-2 rounded-full border border-white/10 bg-[#0c1d33] p-2 text-slate-300 transition hover:border-rose-400/30 hover:text-rose-300"
+            [attr.aria-label]="'Remove ' + item.title + ' from wishlist'"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </article>
+      </div>
     </section>
 
     <!-- Search results -->
@@ -293,6 +408,45 @@
       </div>
 
       <div
+        *ngIf="!searching && resultGroups.length > 0"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            (click)="toggleFilters()"
+            class="inline-flex items-center gap-2 rounded-lg border border-amber-400/25 bg-amber-400/10 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+            [attr.aria-expanded]="filtersOpen"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M4 6h16M7 12h10M10 18h4" />
+            </svg>
+            Filters
+            <span *ngIf="activeFilterCount > 0" class="rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-[#071426]">{{ activeFilterCount }}</span>
+          </button>
+          <button
+            *ngIf="activeFilterCount > 0"
+            type="button"
+            (click)="clearFilters()"
+            class="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300 transition hover:bg-white/5"
+          >
+            Clear filters
+          </button>
+        </div>
+        <p class="text-xs text-slate-400">
+          Showing {{ totalProducts }} products from {{ filteredResultGroups.length }} marketplaces
+        </p>
+      </div>
+
+      <div
+        *ngIf="!searching && resultGroups.length > 0 && filteredResultGroups.length === 0"
+        class="mt-4 rounded-xl border border-white/10 bg-[#0c1d33] p-5 text-sm text-slate-400"
+      >
+        No products match the selected filters.
+        <button type="button" (click)="clearFilters()" class="ml-1 font-medium text-amber-300 hover:text-amber-200">Clear filters</button>
+      </div>
+
+      <div
         *ngIf="!searching && emptyScrapers.length > 0"
         class="rounded-xl border border-white/10 bg-[#0c1d33] p-4 text-sm text-slate-300"
       >
@@ -327,7 +481,7 @@
 
       <div *ngIf="!searching" class="mt-5 space-y-6">
         <section
-          *ngFor="let group of resultGroups"
+          *ngFor="let group of filteredResultGroups"
           class="min-w-0 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6"
         >
           <div class="flex flex-col gap-2 border-b border-white/10 pb-4 sm:flex-row sm:items-center sm:justify-between">
@@ -346,15 +500,32 @@
           </div>
 
           <div class="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            <button
-              type="button"
+            <div
               *ngFor="let product of group.products"
               (click)="selectProduct(product, group.scraper.name)"
-              class="flex min-w-0 gap-4 rounded-xl border bg-[#071426] p-4 text-left transition focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+              (keydown.enter)="selectProduct(product, group.scraper.name)"
+              role="button"
+              tabindex="0"
+              class="relative flex min-w-0 cursor-pointer gap-4 rounded-xl border bg-[#071426] p-4 text-left transition focus:outline-none focus:ring-2 focus:ring-amber-400/40"
               [ngClass]="isSelectedProduct(product)
                 ? 'border-amber-400/45 bg-amber-400/[0.04] shadow-[0_0_0_1px_rgba(251,191,36,0.15)]'
                 : 'border-white/10 hover:border-white/20 hover:bg-[#091a2f]'"
             >
+              <span
+                role="button"
+                tabindex="0"
+                (click)="toggleWishlist(product, group.scraper.name, $event)"
+                (keydown.enter)="toggleWishlist(product, group.scraper.name, $event)"
+                class="absolute right-2 top-2 z-10 rounded-full border p-2 transition focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+                [ngClass]="isWishlisted(product)
+                  ? 'border-amber-400/40 bg-amber-400/15 text-amber-300'
+                  : 'border-white/10 bg-[#0c1d33]/90 text-slate-400 hover:border-amber-400/30 hover:text-amber-300'"
+                [attr.aria-label]="isWishlisted(product) ? 'Remove from wishlist' : 'Add to wishlist'"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" [attr.fill]="isWishlisted(product) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8">
+                  <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z" />
+                </svg>
+              </span>
               <img
                 *ngIf="productImage(product)"
                 [src]="productImage(product)"
@@ -374,6 +545,15 @@
                   <span *ngIf="hasOriginalPrice(product)" class="text-xs text-slate-500 line-through">{{ productOriginalPrice(product) }}</span>
                   <span *ngIf="hasValue(product.discount)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">{{ asText(product.discount) }}</span>
                   <span *ngIf="productSavings(product)" class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">Save {{ productSavings(product) }}</span>
+                  <span
+                    *ngIf="targetBudget !== null"
+                    class="rounded-md border px-2 py-0.5 text-xs font-medium"
+                    [ngClass]="isOverBudget(product)
+                      ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
+                      : 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300'"
+                  >
+                    {{ budgetStatusLabel(product) }}
+                  </span>
                 </div>
                 <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">
                   <span *ngIf="hasValue(product.rating)">★ {{ asText(product.rating) }}</span>
@@ -386,10 +566,11 @@
                   <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18l6-6-6-6"/></svg>
                 </span>
               </div>
-            </button>
+            </div>
           </div>
         </section>
       </div>
+
     </section>
 
     <!-- Footer -->
@@ -398,6 +579,226 @@
       <span>Product search</span>
     </footer>
   </main>
+
+  <!-- Search filters modal -->
+  <div
+    *ngIf="filtersOpen"
+    class="pi-modal-backdrop fixed inset-0 z-40 flex justify-end bg-black/65 p-3 backdrop-blur-sm sm:p-5"
+    (click)="closeFilters()"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Search filters"
+  >
+    <aside
+      (click)="$event.stopPropagation()"
+      class="pi-modal-panel flex h-full w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-amber-400/20 bg-[#0c1d33] shadow-[0_24px_80px_rgba(0,0,0,0.55)]"
+    >
+      <div class="flex items-start justify-between gap-4 border-b border-white/10 bg-[#071426]/70 px-5 py-4 sm:px-6">
+        <div>
+          <p class="text-[11px] font-semibold uppercase tracking-[0.22em] text-amber-400/90">Search preferences</p>
+          <h2 class="mt-1 text-lg font-semibold text-white">Refine your search</h2>
+          <p class="mt-1 text-xs text-slate-400">
+            Choose what is included before the search runs.
+          </p>
+        </div>
+        <button
+          type="button"
+          (click)="closeFilters()"
+          class="rounded-lg border border-white/15 p-2 text-slate-300 transition hover:bg-white/5 hover:text-white focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+          aria-label="Close filters"
+        >
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="flex-1 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
+        <section>
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-xs font-semibold uppercase tracking-widest text-slate-400">Category</h3>
+            <span class="text-[11px] text-slate-500">Used for marketplace relevance</span>
+          </div>
+          <div class="mt-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              *ngFor="let option of categoryOptions"
+              (click)="filterDraftCategory = option.value"
+              class="rounded-xl border px-3 py-2.5 text-left text-sm transition focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+              [ngClass]="filterDraftCategory === option.value
+                ? 'border-amber-400/40 bg-amber-400/10 text-amber-200'
+                : 'border-white/10 bg-[#071426] text-slate-300 hover:border-white/20'"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </section>
+
+        <section>
+          <h3 class="text-xs font-semibold uppercase tracking-widest text-slate-400">Price preferences</h3>
+          <div class="mt-3 grid grid-cols-2 gap-3">
+            <label for="draft-min-price" class="block">
+              <span class="text-[11px] text-slate-500">Minimum price</span>
+              <input
+                id="draft-min-price"
+                name="filterDraftMinPrice"
+                type="number"
+                min="0"
+                [(ngModel)]="filterDraftMinPrice"
+                placeholder="No minimum"
+                class="mt-1 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20"
+              />
+            </label>
+            <label for="draft-max-price" class="block">
+              <span class="text-[11px] text-slate-500">Maximum price</span>
+              <input
+                id="draft-max-price"
+                name="filterDraftMaxPrice"
+                type="number"
+                min="0"
+                [(ngModel)]="filterDraftMaxPrice"
+                placeholder="No maximum"
+                class="mt-1 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20"
+              />
+            </label>
+          </div>
+          <label for="draft-target-budget" class="mt-3 block rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3">
+            <span class="text-[11px] font-medium uppercase tracking-wide text-emerald-300">Target budget</span>
+            <span class="mt-1 block text-xs text-slate-400">
+              Products closest to your target appear first. If none fit, the nearest alternatives are shown.
+            </span>
+            <input
+              id="draft-target-budget"
+              name="filterDraftTargetBudget"
+              type="number"
+              min="0"
+              [(ngModel)]="filterDraftTargetBudget"
+              placeholder="For example: 50000"
+              class="mt-2 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 outline-none focus:border-emerald-400/60 focus:ring-2 focus:ring-emerald-400/20"
+            />
+          </label>
+        </section>
+
+        <section>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h3 class="text-xs font-semibold uppercase tracking-widest text-slate-400">Marketplaces</h3>
+            <div class="flex items-center gap-2">
+              <span class="text-[11px] text-slate-500">
+                {{ filterDraftScraperIds.length }} of {{ scrapers.length }} selected
+              </span>
+              <button
+                type="button"
+                (click)="selectAllDraftScrapers()"
+                class="rounded-md border border-white/10 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-white/5"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                (click)="clearDraftScrapers()"
+                class="rounded-md border border-white/10 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-white/5"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div *ngIf="scrapersLoading" class="mt-3 text-sm text-slate-400">Loading marketplaces...</div>
+          <p *ngIf="!scrapersLoading && scrapers.length === 0" class="mt-3 rounded-lg border border-white/10 bg-[#071426] p-3 text-sm text-slate-400">
+            No active marketplaces are available.
+          </p>
+          <div *ngIf="scrapers.length > 0" class="mt-3 grid gap-2 sm:grid-cols-2">
+            <label
+              *ngFor="let scraper of scrapers"
+              class="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm transition"
+              [ngClass]="isDraftScraperSelected(scraper.id)
+                ? 'border-amber-400/30 bg-amber-400/10 text-amber-100'
+                : 'border-white/10 bg-[#071426] text-slate-300 hover:border-white/20'"
+            >
+              <input
+                type="checkbox"
+                [checked]="isDraftScraperSelected(scraper.id)"
+                (change)="toggleDraftScraper(scraper.id, $event)"
+                class="h-4 w-4 rounded border-white/20 bg-[#071426] text-amber-400 focus:ring-amber-400/40"
+              />
+              <span class="min-w-0 flex-1 truncate">{{ scraper.name }}</span>
+              <span *ngIf="scraper.id === 'daraz'" class="rounded-full border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                Active
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section *ngIf="resultGroups.length > 0">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-xs font-semibold uppercase tracking-widest text-slate-400">Result refinements</h3>
+            <span class="text-[11px] text-slate-500">Optional</span>
+          </div>
+          <div class="mt-3 grid gap-3 sm:grid-cols-3">
+            <label for="draft-platform" class="block">
+              <span class="text-[11px] text-slate-500">Marketplace</span>
+              <select
+                id="draft-platform"
+                name="filterDraftPlatform"
+                [(ngModel)]="filterDraftPlatform"
+                class="mt-1 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20"
+              >
+                <option value="all">All marketplaces</option>
+                <option *ngFor="let option of filterPlatformOptions" [value]="option.id">{{ option.name }}</option>
+              </select>
+            </label>
+            <label for="draft-brand" class="block">
+              <span class="text-[11px] text-slate-500">Brand</span>
+              <select
+                id="draft-brand"
+                name="filterDraftBrand"
+                [(ngModel)]="filterDraftBrand"
+                class="mt-1 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20"
+              >
+                <option value="all">All brands</option>
+                <option *ngFor="let brand of filterBrandOptions" [value]="brand">{{ brand }}</option>
+              </select>
+            </label>
+            <label for="draft-product-category" class="block">
+              <span class="text-[11px] text-slate-500">Product category</span>
+              <select
+                id="draft-product-category"
+                name="filterDraftCategoryValue"
+                [(ngModel)]="filterDraftCategoryValue"
+                class="mt-1 w-full rounded-lg border border-white/10 bg-[#071426] px-3 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20"
+              >
+                <option value="all">All categories</option>
+                <option *ngFor="let category of filterCategoryOptions" [value]="category">{{ category }}</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <p
+          *ngIf="filtersError"
+          role="alert"
+          class="rounded-lg border border-rose-400/25 bg-rose-400/5 p-3 text-sm text-rose-200"
+        >
+          {{ filtersError }}
+        </p>
+      </div>
+
+      <div class="flex gap-3 border-t border-white/10 bg-[#071426]/60 px-5 py-4 sm:px-6">
+        <button
+          type="button"
+          (click)="resetDraftFilters()"
+          class="flex-1 rounded-lg border border-white/15 px-4 py-2.5 text-sm text-slate-300 transition hover:bg-white/5"
+        >
+          Reset
+        </button>
+        <button
+          type="button"
+          (click)="applyFilters()"
+          class="flex-[2] rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+        >
+          Apply filters
+        </button>
+      </div>
+    </aside>
+  </div>
 
   <!-- Product details modal -->
   <div
@@ -483,6 +884,19 @@
                 View on website
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 17 17 7M9 7h8v8"/></svg>
               </a>
+              <button
+                type="button"
+                (click)="toggleWishlist(selectedProduct, selectedScraperName, $event)"
+                class="inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold transition"
+                [ngClass]="isWishlisted(selectedProduct)
+                  ? 'border-amber-400/40 bg-amber-400/15 text-amber-200 hover:bg-amber-400/20'
+                  : 'border-white/15 text-slate-300 hover:border-amber-400/30 hover:text-amber-200'"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" [attr.fill]="isWishlisted(selectedProduct) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8">
+                  <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8z" />
+                </svg>
+                {{ isWishlisted(selectedProduct) ? 'Saved to wishlist' : 'Save to wishlist' }}
+              </button>
             </div>
           </div>
         </section>

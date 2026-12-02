@@ -76,6 +76,7 @@ export interface ScraperInfo {
   name: string;
   enabled: boolean;
   available: boolean;
+  cache_days: number;
 }
 
 export interface ScraperProduct {
@@ -133,6 +134,85 @@ export interface ScraperSearchResponse {
   source?: string;
   persistence?: ScraperSearchPersistence;
   message?: string;
+}
+
+export interface WishlistItem {
+  id: number;
+  item_key: string;
+  product_key: string;
+  title: string;
+  product_url: string | null;
+  image: string | null;
+  platform: string | null;
+  price_text: string | null;
+  product_data: ScraperProduct;
+  created_at: string | null;
+}
+
+export interface AdminOverview {
+  users: {
+    total: number;
+    verified: number;
+    blocked: number;
+  };
+  scrapers: {
+    total: number;
+    active: number;
+    inactive: number;
+  };
+  analytics: AdminAnalyticsTotals;
+}
+
+export interface AdminAnalyticsTotals {
+  total_searches: number;
+  cache_hits: number;
+  total_executions: number;
+  successful_executions: number;
+  failed_executions: number;
+  empty_executions: number;
+  total_users: number;
+  most_used_scraper: {
+    id: string;
+    name: string;
+    count: number;
+  } | null;
+  least_used_scraper: {
+    id: string;
+    name: string;
+    count: number;
+  } | null;
+  most_searched_keyword: {
+    keyword: string;
+    count: number;
+  } | null;
+}
+
+export interface AdminScraperAnalytics {
+  id: string;
+  name: string;
+  enabled: boolean;
+  available: boolean;
+  cache_days: number;
+  execution_count: number;
+  success_count: number;
+  failed_count: number;
+  empty_count: number;
+  success_rate: number;
+  last_success_at: string | null;
+}
+
+export interface AdminAnalytics {
+  days: number | null;
+  totals: AdminAnalyticsTotals;
+  scrapers: AdminScraperAnalytics[];
+  top_keywords: Array<{ keyword: string; count: number }>;
+  distribution: Array<{
+    id: string;
+    name: string;
+    count: number;
+    percentage: number;
+  }>;
+  activity: Array<{ date: string; count: number }>;
 }
 
 @Injectable({
@@ -338,9 +418,56 @@ export class AuthServ {
     );
   }
 
+  getAdminOverview(): Observable<AdminOverview> {
+    return this.http.get<AdminOverview>(
+      `${this.apiUrl}/admin/overview`,
+      { headers: this.getAuthHeaders() }
+    );
+  }
+
+  getAdminAnalytics(days = 30): Observable<AdminAnalytics> {
+    return this.http.get<AdminAnalytics>(
+      `${this.apiUrl}/admin/analytics`,
+      {
+        headers: this.getAuthHeaders(),
+        params: { days: String(days) }
+      }
+    );
+  }
+
   getScrapers(): Observable<{ scrapers: ScraperInfo[] }> {
     return this.http.get<{ scrapers: ScraperInfo[] }>(
       `${this.apiUrl}/api/scrapers`,
+      { headers: this.getAuthHeaders() }
+    );
+  }
+
+  getWishlist(): Observable<{ items: WishlistItem[] }> {
+    return this.http.get<{ items: WishlistItem[] }>(
+      `${this.apiUrl}/api/wishlist`,
+      { headers: this.getAuthHeaders() }
+    );
+  }
+
+  addWishlistItem(data: {
+    product_key: string;
+    title: string;
+    product_url?: string | null;
+    image?: string | null;
+    platform?: string | null;
+    price_text?: string | null;
+    product_data?: ScraperProduct;
+  }): Observable<WishlistItem> {
+    return this.http.post<WishlistItem>(
+      `${this.apiUrl}/api/wishlist`,
+      data,
+      { headers: this.getAuthHeaders() }
+    );
+  }
+
+  removeWishlistItem(itemId: number): Observable<void> {
+    return this.http.delete<void>(
+      `${this.apiUrl}/api/wishlist/${itemId}`,
       { headers: this.getAuthHeaders() }
     );
   }
@@ -358,15 +485,22 @@ export class AuthServ {
     );
   }
 
+  updateScraperSettings(
+    scraperId: string,
+    data: { enabled?: boolean; cache_days?: number }
+  ): Observable<ScraperInfo> {
+    return this.http.patch<ScraperInfo>(
+      `${this.apiUrl}/api/admin/scrapers/${scraperId}`,
+      data,
+      { headers: this.getAuthHeaders() }
+    );
+  }
+
   updateScraperStatus(
     scraperId: string,
     enabled: boolean
   ): Observable<ScraperInfo> {
-    return this.http.patch<ScraperInfo>(
-      `${this.apiUrl}/api/admin/scrapers/${scraperId}`,
-      { enabled },
-      { headers: this.getAuthHeaders() }
-    );
+    return this.updateScraperSettings(scraperId, { enabled });
   }
 
   savetoken(token: string): void {

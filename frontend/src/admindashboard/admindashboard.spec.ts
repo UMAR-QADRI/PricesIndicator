@@ -27,6 +27,29 @@ describe('AdminDashboard', () => {
       pages: 1
     }),
     getScrapers: () => of({ scrapers: [] }),
+    getAdminOverview: () => of({
+      users: { total: 0, verified: 0, blocked: 0 },
+      scrapers: { total: 0, active: 0, inactive: 0 },
+      analytics: {
+        total_searches: 0,
+        total_executions: 0,
+        successful_executions: 0,
+        most_used_scraper: null,
+        most_searched_keyword: null
+      }
+    }),
+    getAdminAnalytics: () => of({
+      totals: {
+        total_searches: 0,
+        total_executions: 0,
+        successful_executions: 0,
+        most_used_scraper: null,
+        most_searched_keyword: null
+      },
+      scrapers: [],
+      top_keywords: [],
+      distribution: []
+    }),
     clearSession: () => undefined,
     logout: () => undefined
   };
@@ -48,5 +71,39 @@ describe('AdminDashboard', () => {
 
   it('should create', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('builds usage segments and daily activity from real analytics data', () => {
+    component.analytics = {
+      days: 30,
+      totals: {
+        total_searches: 12,
+        cache_hits: 3,
+        total_executions: 10,
+        successful_executions: 8,
+        failed_executions: 1,
+        empty_executions: 1,
+        total_users: 4,
+        most_used_scraper: { id: 'daraz', name: 'Daraz', count: 6 },
+        least_used_scraper: { id: 'priceoye', name: 'PriceOye', count: 4 },
+        most_searched_keyword: { keyword: 'lays', count: 5 }
+      },
+      scrapers: [],
+      top_keywords: [{ keyword: 'lays', count: 5 }],
+      distribution: [
+        { id: 'daraz', name: 'Daraz', count: 6, percentage: 60 },
+        { id: 'priceoye', name: 'PriceOye', count: 4, percentage: 40 }
+      ],
+      activity: [
+        { date: '2026-12-01', count: 10 },
+        { date: '2026-12-02', count: 0 }
+      ]
+    };
+
+    expect(component.usageSegments[0].percentage).toBe(60);
+    expect(component.usageSegments[1].dashOffset).toBe(-60);
+    expect(component.activityPeak).toBe(10);
+    expect(component.activityPolyline).toBe('0,8 100,42');
+    expect(component.keywordBarPercent(5)).toBe(100);
   });
 });

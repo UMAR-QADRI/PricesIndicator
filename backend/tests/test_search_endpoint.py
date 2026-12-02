@@ -24,14 +24,16 @@ class FakeDb:
 
 @pytest.fixture()
 def no_cache(monkeypatch):
-    async def get_cached(*args, **kwargs):
-        return None
-
     async def set_cached(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(main, "get_cached_search", get_cached)
+    async def no_analytics(*args, **kwargs):
+        return None
+
     monkeypatch.setattr(main, "set_cached_search", set_cached)
+    monkeypatch.setattr(main, "record_search_event", no_analytics)
+    monkeypatch.setattr(main, "update_search_event_source", no_analytics)
+    monkeypatch.setattr(main, "record_scraper_executions", no_analytics)
 
 
 @pytest.mark.asyncio
@@ -99,17 +101,25 @@ async def fake_no_db_results(*args, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_cache_hit_returns_cached_results_without_scrapers(monkeypatch, no_cache):
-    cached_payload = {
-        "keyword": "Lays",
-        "results": {"daraz": [{"title": "Cached Lay's Chips"}]},
-        "errors": {},
-        "statuses": {"daraz": "success"},
-        "source": "cache",
+async def test_database_hit_without_coverage_skips_scrapers(monkeypatch, no_cache):
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    db_payload = {
+        "daraz": [
+            {
+                "title": "Cached Lay's Chips",
+                "brand": "Lay's",
+                "scraper_name": "daraz",
+                "product_url": "https://example.com/cached-lays",
+                "last_fetched_at": fetched_at,
+            }
+        ]
     }
 
-    async def fake_get(*args, **kwargs):
-        return cached_payload
+    async def fake_db(*args, **kwargs):
+        return db_payload
+
+    async def fake_coverage(*args, **kwargs):
+        return {}
 
     called = []
 
@@ -122,8 +132,8 @@ async def test_cache_hit_returns_cached_results_without_scrapers(monkeypatch, no
             "statuses": {"daraz": "success"},
         }
 
-    monkeypatch.setattr(main, "get_cached_search", fake_get)
-    monkeypatch.setattr(main, "search_relevant_products", fake_no_db_results)
+    monkeypatch.setattr(main, "search_relevant_products", fake_db)
+    monkeypatch.setattr(main, "get_search_coverage", fake_coverage)
     monkeypatch.setattr(main, "search_scrapers", fake_scrapers)
 
     response = await main.search_scraper_products(
@@ -133,7 +143,7 @@ async def test_cache_hit_returns_cached_results_without_scrapers(monkeypatch, no
     )
 
     assert not called
-    assert response["source"] == "cache"
+    assert response["source"] == "database"
     assert response["results"]["daraz"][0]["title"] == "Cached Lay's Chips"
 
 
@@ -256,6 +266,209 @@ async def test_fresh_complete_database_results_skip_scrapers(monkeypatch, no_cac
     assert response["missing_scrapers"] == []
     assert response["statuses"]["daraz"] == "success"
     assert response["results"]["daraz"][0]["title"] == "Lay's Stored Chips"
+
+
+def test_coverage_identity_is_independent_of_category():
+    assert main.coverage_identity("iPhone 17 Pro Max", "mobiles", "daraz") == (
+        main.coverage_identity("iPhone 17 Pro Max", "groceries", "daraz")
+    )
+
+
+@pytest.mark.asyncio
+async def test_category_change_reuses_fresh_database_results(monkeypatch, no_cache):
+    db_payload = {
+        "daraz": [
+            {
+                "title": "iPhone 17 Pro Max",
+                "brand": "Apple",
+                "scraper_name": "daraz",
+                "product_url": "https://example.com/iphone",
+            }
+        ]
+    }
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    coverage = {
+        main.coverage_identity("iPhone 17 Pro Max", "groceries", "daraz"): SimpleNamespace(
+            status="success",
+            fresh_until=future,
+        )
+    }
+
+    async def fake_db(*args, **kwargs):
+        return db_payload
+
+    async def fake_coverage(*args, **kwargs):
+        return coverage
+
+    called = []
+
+    async def fake_scrapers(*args, **kwargs):
+        called.append(kwargs)
+        return {"keyword": "iPhone", "results": {}, "errors": {}, "statuses": {}}
+
+    monkeypatch.setattr(main, "search_relevant_products", fake_db)
+    monkeypatch.setattr(main, "get_search_coverage", fake_coverage)
+    monkeypatch.setattr(main, "search_scrapers", fake_scrapers)
+
+    response = await main.search_scraper_products(
+        ScraperSearchRequest(
+            keyword="iPhone 17 Pro Max",
+            scrapers=["daraz"],
+            category="mobiles",
+        ),
+        FakeUser(),
+        FakeDb(),
+    )
+
+    assert not called
+    assert response["category"] == "mobiles"
+    assert response["source"] == "database"
+    assert response["missing_scrapers"] == []
+
+
+@pytest.mark.asyncio
+async def test_expired_coverage_refreshes_only_expired_scrapers(monkeypatch, no_cache):
+    db_payload = {
+        "daraz": [
+            {
+                "title": "Lay's Stored Chips",
+                "brand": "Lay's",
+                "scraper_name": "daraz",
+                "product_url": "https://example.com/stored-lays",
+            }
+        ],
+        "naheed": [
+            {
+                "title": "Lay's Stored Chips",
+                "brand": "Lay's",
+                "scraper_name": "naheed",
+                "product_url": "https://example.com/naheed-lays",
+            }
+        ],
+    }
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    coverage = {
+        main.coverage_identity("Lays", "groceries", "daraz"): SimpleNamespace(
+            status="success",
+            fresh_until=future,
+        ),
+        main.coverage_identity("Lays", "groceries", "naheed"): SimpleNamespace(
+            status="success",
+            fresh_until=past,
+        ),
+    }
+
+    async def fake_db(*args, **kwargs):
+        return db_payload
+
+    async def fake_coverage(*args, **kwargs):
+        return coverage
+
+    called = []
+
+    async def fake_scrapers(*args, **kwargs):
+        called.append(kwargs)
+        return {
+            "keyword": "Lays",
+            "results": {
+                "naheed": [
+                    {
+                        "title": "Lay's Fresh Chips",
+                        "price": "PKR 350",
+                        "product_url": "https://example.com/fresh-lays",
+                    }
+                ]
+            },
+            "errors": {},
+            "statuses": {"naheed": "success"},
+        }
+
+    async def fake_save(products):
+        return {
+            "saved": len(products),
+            "verified": len(products),
+            "failed": [],
+            "identities": [],
+        }
+
+    async def fake_record_coverage(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main, "search_relevant_products", fake_db)
+    monkeypatch.setattr(main, "get_search_coverage", fake_coverage)
+    monkeypatch.setattr(main, "search_scrapers", fake_scrapers)
+    monkeypatch.setattr(main, "save_normalized_products", fake_save)
+    monkeypatch.setattr(main, "record_search_coverage", fake_record_coverage)
+
+    response = await main.search_scraper_products(
+        ScraperSearchRequest(keyword="Lays", scrapers=["daraz", "naheed"]),
+        FakeUser(),
+        FakeDb(),
+    )
+
+    assert called and called[0]["scraper_ids"] == ["naheed"]
+    assert response["missing_scrapers"] == ["naheed"]
+    assert response["source"] == "mixed"
+    titles = [product["title"] for product in response["results"]["daraz"]]
+    assert "Lay's Stored Chips" in titles
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_preserves_existing_valid_results(monkeypatch, no_cache):
+    db_payload = {
+        "daraz": [
+            {
+                "title": "Lay's Stored Chips",
+                "brand": "Lay's",
+                "scraper_name": "daraz",
+                "product_url": "https://example.com/stored-lays",
+            }
+        ]
+    }
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    coverage = {
+        main.coverage_identity("Lays", "groceries", "daraz"): SimpleNamespace(
+            status="success",
+            fresh_until=past,
+        )
+    }
+
+    async def fake_db(*args, **kwargs):
+        return db_payload
+
+    async def fake_coverage(*args, **kwargs):
+        return coverage
+
+    async def fake_scrapers(*args, **kwargs):
+        return {
+            "keyword": "Lays",
+            "results": {"daraz": []},
+            "errors": {"daraz": "Timeout while refreshing."},
+            "statuses": {"daraz": "timeout"},
+        }
+
+    async def fail_save(products):
+        raise AssertionError("failed refresh must not replace stored products")
+
+    async def fake_record_coverage(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main, "search_relevant_products", fake_db)
+    monkeypatch.setattr(main, "get_search_coverage", fake_coverage)
+    monkeypatch.setattr(main, "search_scrapers", fake_scrapers)
+    monkeypatch.setattr(main, "save_normalized_products", fail_save)
+    monkeypatch.setattr(main, "record_search_coverage", fake_record_coverage)
+
+    response = await main.search_scraper_products(
+        ScraperSearchRequest(keyword="Lays", scrapers=["daraz"]),
+        FakeUser(),
+        FakeDb(),
+    )
+
+    assert response["results"]["daraz"][0]["title"] == "Lay's Stored Chips"
+    assert response["statuses"]["daraz"] == "timeout"
+    assert response["source"] == "mixed"
 
 
 @pytest.mark.asyncio

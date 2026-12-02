@@ -10,6 +10,7 @@ describe('UserDashboard', () => {
   let fixture: ComponentFixture<UserDashboard>;
   let searchResponse: any;
   let lastSearchArgs: any[] = [];
+  let wishlistItems: any[] = [];
 
   const authStub = {
     getMe: () =>
@@ -23,10 +24,20 @@ describe('UserDashboard', () => {
     getScrapers: () =>
       of({
         scrapers: [
-          { id: 'daraz', name: 'Daraz', enabled: true, available: true },
-          { id: 'priceoye', name: 'PriceOye', enabled: true, available: true }
+          { id: 'daraz', name: 'Daraz', enabled: true, available: true, cache_days: 15 },
+          { id: 'priceoye', name: 'PriceOye', enabled: true, available: true, cache_days: 15 }
         ]
       }),
+    getWishlist: () => of({ items: wishlistItems }),
+    addWishlistItem: (data: any) => {
+      const item = { id: 1, ...data, created_at: null };
+      wishlistItems = [item];
+      return of(item);
+    },
+    removeWishlistItem: () => {
+      wishlistItems = [];
+      return of(undefined);
+    },
     searchScrapers: (...args: any[]) => {
       lastSearchArgs = args;
       return of(searchResponse);
@@ -36,6 +47,7 @@ describe('UserDashboard', () => {
   };
 
   beforeEach(async () => {
+    wishlistItems = [];
     searchResponse = {
       keyword: 'Lays',
       category: 'groceries',
@@ -126,6 +138,154 @@ describe('UserDashboard', () => {
     expect(text).toContain('Unknown Product');
     expect(text).not.toContain('undefined');
     expect(text).not.toContain('null');
+  });
+
+  it('filters results by price without changing the original groups', () => {
+    component.keyword = 'Lays';
+    component.search();
+    component.filterMaxPrice = 300;
+
+    expect(component.resultGroups.length).toBe(1);
+    expect(component.resultGroups[0].products.length).toBe(1);
+    expect(component.filteredResultGroups.length).toBe(0);
+  });
+
+  it('adds and removes a persistent wishlist item', () => {
+    component.keyword = 'Lays';
+    component.search();
+    const product = component.resultGroups[0].products[0];
+
+    component.toggleWishlist(product, 'Daraz');
+    expect(component.wishlistItems.length).toBe(1);
+    expect(component.isWishlisted(product)).toBeTrue();
+
+    component.toggleWishlist(product, 'Daraz');
+    expect(component.wishlistItems.length).toBe(0);
+    expect(component.isWishlisted(product)).toBeFalse();
+  });
+
+  it('keeps draft filters separate until they are applied', () => {
+    component.openFilters();
+    component.filterDraftCategory = 'mobiles';
+    component.filterDraftMaxPrice = 80000;
+    component.closeFilters();
+
+    expect(component.category).toBe('auto');
+    expect(component.filterMaxPrice).toBeNull();
+
+    component.openFilters();
+    expect(component.filterDraftCategory).toBe('auto');
+    expect(component.filterDraftMaxPrice).toBeNull();
+
+    component.filterDraftCategory = 'mobiles';
+    component.filterDraftMaxPrice = 80000;
+    component.applyFilters();
+
+    expect(component.filtersOpen).toBeFalse();
+    expect(component.category).toBe('mobiles');
+    expect(component.filterMaxPrice).toBe(80000);
+  });
+
+  it('validates draft marketplace and price ranges', () => {
+    component.openFilters();
+    component.clearDraftScrapers();
+    component.applyFilters();
+    expect(component.filtersError).toContain('marketplace');
+    expect(component.filtersOpen).toBeTrue();
+
+    component.selectAllDraftScrapers();
+    component.filterDraftMinPrice = 900;
+    component.filterDraftMaxPrice = 100;
+    component.applyFilters();
+    expect(component.filtersError).toContain('Minimum price');
+    expect(component.filtersOpen).toBeTrue();
+  });
+
+  it('applies marketplace preferences to the next search', () => {
+    component.openFilters();
+    component.toggleDraftScraper('priceoye', {
+      target: { checked: false }
+    } as unknown as Event);
+    component.applyFilters();
+
+    component.keyword = 'Lays';
+    component.search();
+
+    expect(component.selectedScraperIds).toEqual(['daraz']);
+    expect(lastSearchArgs[1]).toEqual(['daraz']);
+  });
+
+  it('sorts results closest to target and flags over-budget items', () => {
+    searchResponse = {
+      ...searchResponse,
+      results: {
+        daraz: [
+          { title: 'Budget Chips', brand: "Lay's", price: 'PKR 300' },
+          { title: 'Mid Chips', brand: "Lay's", price: 'PKR 800' },
+          { title: 'Premium Chips', brand: "Lay's", price: 'PKR 1200' }
+        ],
+        priceoye: []
+      }
+    };
+    component.keyword = 'Lays';
+    component.search();
+
+    component.openFilters();
+    component.filterDraftTargetBudget = 1000;
+    component.applyFilters();
+
+    const titles = component.filteredResultGroups[0].products.map(
+      (product) => product.title
+    );
+    expect(titles).toEqual(['Mid Chips', 'Budget Chips']);
+    expect(
+      component.filteredResultGroups[0].products.every(
+        (product) => !component.isOverBudget(product)
+      )
+    ).toBeTrue();
+
+    component.openFilters();
+    component.filterDraftTargetBudget = 50;
+    component.applyFilters();
+
+    expect(component.filteredResultGroups[0].products[0].title).toBe(
+      'Budget Chips'
+    );
+    expect(component.isOverBudget(component.filteredResultGroups[0].products[0])).toBeTrue();
+  });
+
+  it('keeps products with unavailable prices when price filters are applied', () => {
+    searchResponse = {
+      ...searchResponse,
+      results: {
+        daraz: [
+          { title: 'Mid Chips', brand: "Lay's", price: 'PKR 800' },
+          { title: 'Unknown Price Chips', brand: "Lay's", price: '' }
+        ],
+        priceoye: []
+      }
+    };
+    component.keyword = 'Lays';
+    component.search();
+
+    component.openFilters();
+    component.filterDraftMinPrice = 500;
+    component.applyFilters();
+
+    expect(
+      component.filteredResultGroups[0].products.map((product) => product.title)
+    ).toEqual(['Mid Chips', 'Unknown Price Chips']);
+
+    component.openFilters();
+    component.filterDraftMinPrice = null;
+    component.filterDraftTargetBudget = 1000;
+    component.applyFilters();
+
+    const titles = component.filteredResultGroups[0].products.map(
+      (product) => product.title
+    );
+    expect(titles[0]).toBe('Mid Chips');
+    expect(titles).toContain('Unknown Price Chips');
   });
 
   it('shows no results message when every scraper is empty', () => {

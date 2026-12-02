@@ -36,6 +36,8 @@ SETTINGS_PATH = BACKEND_DIR / "scraper_settings.json"
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 10
+DEFAULT_CACHE_DAYS = 15
+MAX_CACHE_DAYS = 3650
 MAX_CONCURRENT_SCRAPERS = max_concurrent_scrapers()
 SCRAPER_TIMEOUT_SECONDS = scraper_timeout_seconds()
 SEARCH_REQUEST_TIMEOUT_SECONDS = search_request_timeout_seconds()
@@ -134,6 +136,7 @@ _settings_lock = threading.Lock()
 _state_lock = threading.Lock()
 _loaded: dict[str, LoadedScraper] = {}
 _enabled: dict[str, bool] = {}
+_cache_days: dict[str, int] = {}
 _module_state_ready: set[str] = set()
 
 
@@ -213,6 +216,7 @@ def initialize_registry() -> None:
         definitions = _available_definitions()
         with _settings_lock:
             _enabled.clear()
+            _cache_days.clear()
             _load_settings_locked(definitions)
 
         for definition in definitions:
@@ -226,6 +230,7 @@ def get_scrapers() -> list[dict[str, Any]]:
 
     with _settings_lock:
         enabled = dict(_enabled)
+        cache_days = dict(_cache_days)
 
     return [
         {
@@ -233,25 +238,58 @@ def get_scrapers() -> list[dict[str, Any]]:
             "name": scraper.definition.name,
             "enabled": enabled.get(scraper.definition.id, True),
             "available": scraper.callable is not None,
+            "cache_days": cache_days.get(
+                scraper.definition.id, DEFAULT_CACHE_DAYS
+            ),
         }
         for scraper in _loaded.values()
     ]
 
 
-def set_scraper_enabled(scraper_id: str, enabled: bool) -> dict[str, Any]:
+def _normalize_cache_days(value: Any) -> int:
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_CACHE_DAYS
+    return max(1, min(days, MAX_CACHE_DAYS))
+
+
+def _scraper_info(scraper: LoadedScraper) -> dict[str, Any]:
+    return {
+        "id": scraper.definition.id,
+        "name": scraper.definition.name,
+        "enabled": _enabled.get(scraper.definition.id, True),
+        "available": scraper.callable is not None,
+        "cache_days": _cache_days.get(
+            scraper.definition.id, DEFAULT_CACHE_DAYS
+        ),
+    }
+
+
+def update_scraper_settings(
+    scraper_id: str,
+    enabled: bool | None = None,
+    cache_days: int | None = None,
+) -> dict[str, Any]:
     initialize_registry()
 
     if scraper_id not in _loaded:
         raise KeyError(scraper_id)
 
     with _settings_lock:
-        previous = _enabled.get(scraper_id, True)
-        _enabled[scraper_id] = enabled
+        previous_enabled = _enabled.get(scraper_id, True)
+        previous_cache_days = _cache_days.get(scraper_id, DEFAULT_CACHE_DAYS)
+
+        if enabled is not None:
+            _enabled[scraper_id] = enabled
+        if cache_days is not None:
+            _cache_days[scraper_id] = _normalize_cache_days(cache_days)
 
         try:
             _save_settings_locked()
         except Exception:
-            _enabled[scraper_id] = previous
+            _enabled[scraper_id] = previous_enabled
+            _cache_days[scraper_id] = previous_cache_days
             raise
 
     try:
@@ -261,13 +299,15 @@ def set_scraper_enabled(scraper_id: str, enabled: bool) -> dict[str, Any]:
     except Exception:
         pass
 
-    scraper = _loaded[scraper_id]
-    return {
-        "id": scraper.definition.id,
-        "name": scraper.definition.name,
-        "enabled": enabled,
-        "available": scraper.callable is not None,
-    }
+    return _scraper_info(_loaded[scraper_id])
+
+
+def set_scraper_enabled(scraper_id: str, enabled: bool) -> dict[str, Any]:
+    return update_scraper_settings(scraper_id, enabled=enabled)
+
+
+def set_scraper_cache_days(scraper_id: str, cache_days: int) -> dict[str, Any]:
+    return update_scraper_settings(scraper_id, cache_days=cache_days)
 
 
 async def search_scrapers(
@@ -540,22 +580,33 @@ def _detect_call_style(signature: inspect.Signature) -> str:
 
 def _load_settings_locked(definitions: list[ScraperDefinition]) -> None:
     saved: dict[str, Any] = {}
+    saved_cache_days: dict[str, Any] = {}
 
     if SETTINGS_PATH.is_file():
         try:
             payload = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and isinstance(payload.get("enabled"), dict):
-                saved = payload["enabled"]
+            if isinstance(payload, dict):
+                if isinstance(payload.get("enabled"), dict):
+                    saved = payload["enabled"]
+                if isinstance(payload.get("cache_days"), dict):
+                    saved_cache_days = payload["cache_days"]
         except (OSError, ValueError):
             saved = {}
+            saved_cache_days = {}
 
     for definition in definitions:
         value = saved.get(definition.id)
         _enabled[definition.id] = value if isinstance(value, bool) else True
+        _cache_days[definition.id] = _normalize_cache_days(
+            saved_cache_days.get(definition.id, DEFAULT_CACHE_DAYS)
+        )
 
 
 def _save_settings_locked() -> None:
-    payload = {"enabled": dict(sorted(_enabled.items()))}
+    payload = {
+        "enabled": dict(sorted(_enabled.items())),
+        "cache_days": dict(sorted(_cache_days.items())),
+    }
     temp_path = SETTINGS_PATH.with_suffix(".tmp")
     temp_path.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n",

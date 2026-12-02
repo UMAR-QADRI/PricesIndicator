@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from database import AsyncSessionLocal
 from models import Product, ProductPriceHistory, ProductReview, SearchCoverage
-from relevance import is_relevant, query_tokens
+from relevance import is_relevant, normalize_query, query_tokens
 from scraper_timeouts import empty_result_ttl_seconds, search_coverage_ttl_seconds
 
 logger = logging.getLogger("prices_indicator.products")
@@ -266,7 +266,8 @@ async def search_relevant_products(
 
 
 def coverage_identity(keyword: str, category: str, scraper_id: str) -> str:
-    raw = f"{keyword.strip().lower()}|{category.strip().lower()}|{scraper_id.strip().lower()}"
+    del category
+    raw = f"{normalize_query(keyword)}|{scraper_id.strip().lower()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -303,6 +304,7 @@ async def record_search_coverage(
     category: str,
     statuses: dict[str, str],
     result_counts: dict[str, int],
+    cache_days: dict[str, int] | None = None,
 ) -> None:
     now = datetime.now(timezone.utc)
     for scraper_id, status in statuses.items():
@@ -326,12 +328,23 @@ async def record_search_coverage(
         record.search_keyword = keyword
         record.category = category
 
+        configured_days = (cache_days or {}).get(scraper_id)
         if status in {"success", "partial"}:
             record.last_success_at = now
-            record.fresh_until = now + timedelta(seconds=search_coverage_ttl_seconds())
+            ttl_seconds = (
+                max(1, int(configured_days)) * 86400
+                if configured_days is not None
+                else search_coverage_ttl_seconds()
+            )
+            record.fresh_until = now + timedelta(seconds=ttl_seconds)
         elif status == "empty":
             record.last_empty_at = now
-            record.fresh_until = now + timedelta(seconds=empty_result_ttl_seconds())
+            ttl_seconds = (
+                max(1, int(configured_days)) * 86400
+                if configured_days is not None
+                else empty_result_ttl_seconds()
+            )
+            record.fresh_until = now + timedelta(seconds=ttl_seconds)
         else:
             record.last_failed_at = now
             record.fresh_until = None

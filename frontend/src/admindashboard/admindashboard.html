@@ -50,6 +50,55 @@
       </p>
     </section>
 
+    <nav
+      *ngIf="user && !loading"
+      class="mt-6 grid gap-2 rounded-xl border border-white/10 bg-[#0c1d33] p-2 sm:grid-cols-4"
+      aria-label="Admin sections"
+    >
+      <button
+        type="button"
+        (click)="setActiveView('overview')"
+        [ngClass]="activeView === 'overview'
+          ? 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+          : 'border-transparent text-slate-300 hover:bg-white/5'"
+        class="rounded-lg border px-4 py-3 text-sm font-medium transition"
+      >
+        Overview
+      </button>
+      <button
+        type="button"
+        (click)="setActiveView('scrapers')"
+        [ngClass]="activeView === 'scrapers'
+          ? 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+          : 'border-transparent text-slate-300 hover:bg-white/5'"
+        class="rounded-lg border px-4 py-3 text-sm font-medium transition"
+      >
+        Scrapers
+        <span class="ml-2 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs">{{ scrapers.length }}</span>
+      </button>
+      <button
+        type="button"
+        (click)="setActiveView('users')"
+        [ngClass]="activeView === 'users'
+          ? 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+          : 'border-transparent text-slate-300 hover:bg-white/5'"
+        class="rounded-lg border px-4 py-3 text-sm font-medium transition"
+      >
+        Users
+        <span class="ml-2 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs">{{ overview?.users?.total ?? total }}</span>
+      </button>
+      <button
+        type="button"
+        (click)="setActiveView('analytics')"
+        [ngClass]="activeView === 'analytics'
+          ? 'border-amber-400/30 bg-amber-400/10 text-amber-200'
+          : 'border-transparent text-slate-300 hover:bg-white/5'"
+        class="rounded-lg border px-4 py-3 text-sm font-medium transition"
+      >
+        Analytics
+      </button>
+    </nav>
+
     <!-- Access verification -->
     <div
       *ngIf="loading"
@@ -79,8 +128,60 @@
       </button>
     </div>
 
+    <!-- Overview -->
+    <section *ngIf="user && !loading && activeView === 'overview'" class="mt-6">
+      <div *ngIf="overviewLoading" role="status" class="flex items-center gap-3 rounded-xl border border-white/10 bg-[#0c1d33] p-4 text-sm text-slate-300">
+        <svg class="h-5 w-5 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        Loading overview...
+      </div>
+
+      <div *ngIf="overviewError" role="alert" class="flex flex-col gap-3 rounded-xl border border-rose-400/25 bg-rose-400/5 p-4 text-sm text-rose-200 sm:flex-row sm:items-center sm:justify-between">
+        <span>{{ overviewError }}</span>
+        <button type="button" (click)="loadOverview()" class="w-fit rounded-lg border border-rose-400/30 px-3 py-2 hover:bg-rose-400/10">Try again</button>
+      </div>
+
+      <div *ngIf="!overviewLoading && overview" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Total users</p>
+          <p class="mt-3 text-3xl font-semibold text-white">{{ overview.users.total }}</p>
+          <p class="mt-1 text-xs text-slate-400">{{ overview.users.verified }} verified · {{ overview.users.blocked }} blocked</p>
+        </article>
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Active scrapers</p>
+          <p class="mt-3 text-3xl font-semibold text-emerald-300">{{ overview.scrapers.active }}</p>
+          <p class="mt-1 text-xs text-slate-400">{{ overview.scrapers.total }} configured · {{ overview.scrapers.inactive }} disabled</p>
+        </article>
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Searches tracked</p>
+          <p class="mt-3 text-3xl font-semibold text-amber-300">{{ overview.analytics.total_searches }}</p>
+          <p class="mt-1 text-xs text-slate-400">Across all marketplace searches</p>
+        </article>
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Successful runs</p>
+          <p class="mt-3 text-3xl font-semibold text-blue-300">{{ overview.analytics.successful_executions }}</p>
+          <p class="mt-1 text-xs text-slate-400">Of {{ overview.analytics.total_executions }} actual scraper runs</p>
+        </article>
+      </div>
+
+      <div *ngIf="!overviewLoading && overview" class="mt-4 grid gap-4 sm:grid-cols-2">
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Most used scraper</p>
+          <p class="mt-3 text-lg font-semibold text-white">{{ overview.analytics.most_used_scraper?.name || 'No scraper runs yet' }}</p>
+          <p *ngIf="overview.analytics.most_used_scraper" class="mt-1 text-sm text-amber-300">{{ overview.analytics.most_used_scraper.count }} runs</p>
+        </article>
+        <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+          <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Most searched keyword</p>
+          <p class="mt-3 break-words text-lg font-semibold text-white">{{ overview.analytics.most_searched_keyword?.keyword || 'No searches yet' }}</p>
+          <p *ngIf="overview.analytics.most_searched_keyword" class="mt-1 text-sm text-amber-300">{{ overview.analytics.most_searched_keyword.count }} searches</p>
+        </article>
+      </div>
+    </section>
+
     <!-- Administrator details -->
-    <section *ngIf="user && !loading" class="mt-6 grid gap-5 lg:grid-cols-[1.6fr_1fr]">
+    <section *ngIf="user && !loading && activeView === 'overview'" class="mt-6 grid gap-5 lg:grid-cols-[1.6fr_1fr]">
 
       <article class="min-w-0 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
         <div class="flex items-center gap-3 border-b border-white/10 pb-4">
@@ -160,7 +261,7 @@
     </section>
 
     <!-- Scraper management -->
-    <section *ngIf="user && !loading" class="mt-9">
+    <section *ngIf="user && !loading && activeView === 'scrapers'" class="mt-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 class="text-xl font-semibold text-white sm:text-2xl">
@@ -291,12 +392,304 @@
               <span class="absolute right-2 text-[10px] font-semibold" [ngClass]="!scraper.enabled ? 'text-slate-300' : 'text-transparent'">OFF</span>
             </button>
           </div>
+
+          <div class="mt-4 border-t border-white/[0.07] pt-4">
+            <label [for]="'cache-days-' + scraper.id" class="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+              Cache duration (days)
+            </label>
+            <div class="mt-2 flex items-center gap-2">
+              <input
+                [id]="'cache-days-' + scraper.id"
+                type="number"
+                min="1"
+                [max]="maxCacheDays"
+                step="1"
+                [(ngModel)]="cacheDaysDraft[scraper.id]"
+                [ngModelOptions]="{ standalone: true }"
+                [disabled]="cacheSaveId === scraper.id"
+                class="w-24 rounded-lg border border-white/10 bg-[#071426] px-3 py-2 text-sm text-slate-200 outline-none focus:border-amber-400/60 disabled:opacity-60"
+              />
+              <button
+                type="button"
+                (click)="saveCacheDays(scraper)"
+                [disabled]="cacheSaveId !== null"
+                class="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-400/20 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {{ cacheSaveId === scraper.id ? 'Saving...' : 'Save cache' }}
+              </button>
+            </div>
+            <p class="mt-2 text-[11px] text-slate-500">
+              After this period, only {{ scraper.name }} is refreshed.
+            </p>
+          </div>
         </article>
       </div>
     </section>
 
+    <!-- Analytics -->
+    <section *ngIf="user && !loading && activeView === 'analytics'" class="mt-6">
+      <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <h2 class="text-xl font-semibold text-white sm:text-2xl">Search and scraper analytics</h2>
+          <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
+            Real usage recorded from user searches and actual scraper executions. Database cache hits are counted as searches, not scraper runs.
+          </p>
+        </div>
+        <div class="flex w-fit items-center gap-2 rounded-xl border border-white/10 bg-[#0c1d33] p-1.5">
+          <button
+            type="button"
+            *ngFor="let days of analyticsRangeOptions"
+            (click)="setAnalyticsDays(days)"
+            [disabled]="analyticsLoading"
+            class="rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
+            [ngClass]="analyticsDays === days
+              ? 'bg-amber-400/15 text-amber-200'
+              : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'"
+          >
+            {{ days }} days
+          </button>
+          <button
+            type="button"
+            (click)="loadAnalytics()"
+            [disabled]="analyticsLoading"
+            class="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 transition hover:border-amber-400/40 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div *ngIf="analyticsLoading" role="status" class="mt-4 flex items-center gap-3 rounded-xl border border-white/10 bg-[#0c1d33] p-4 text-sm text-slate-300">
+        <svg class="h-5 w-5 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        Loading analytics...
+      </div>
+
+      <div *ngIf="analyticsError" role="alert" class="mt-4 flex flex-col gap-3 rounded-xl border border-rose-400/25 bg-rose-400/5 p-4 text-sm text-rose-200 sm:flex-row sm:items-center sm:justify-between">
+        <span>{{ analyticsError }}</span>
+        <button type="button" (click)="loadAnalytics()" class="w-fit rounded-lg border border-rose-400/30 px-3 py-2 hover:bg-rose-400/10">Try again</button>
+      </div>
+
+      <ng-container *ngIf="!analyticsLoading && analytics">
+        <div class="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Total searches</p>
+            <p class="mt-3 text-3xl font-semibold text-amber-300">{{ analytics.totals.total_searches }}</p>
+            <p class="mt-1 text-xs text-slate-500">{{ analytics.days || analyticsDays }} day window</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Successful runs</p>
+            <p class="mt-3 text-3xl font-semibold text-emerald-300">{{ analytics.totals.successful_executions }}</p>
+            <p class="mt-1 text-xs text-slate-500">of {{ analytics.totals.total_executions }} executions</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Failed runs</p>
+            <p class="mt-3 text-3xl font-semibold text-rose-300">{{ analytics.totals.failed_executions }}</p>
+            <p class="mt-1 text-xs text-slate-500">{{ analytics.totals.empty_executions }} empty results</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Database cache hits</p>
+            <p class="mt-3 text-3xl font-semibold text-blue-300">{{ analytics.totals.cache_hits }}</p>
+            <p class="mt-1 text-xs text-slate-500">Reused without scraper runs</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Total users</p>
+            <p class="mt-3 text-3xl font-semibold text-white">{{ analytics.totals.total_users }}</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Most used</p>
+            <p class="mt-3 truncate text-lg font-semibold text-white">{{ analytics.totals.most_used_scraper?.name || 'No runs yet' }}</p>
+            <p *ngIf="analytics.totals.most_used_scraper" class="mt-1 text-xs text-amber-300">{{ analytics.totals.most_used_scraper.count }} runs</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Least used</p>
+            <p class="mt-3 truncate text-lg font-semibold text-white">{{ analytics.totals.least_used_scraper?.name || 'No runs yet' }}</p>
+            <p *ngIf="analytics.totals.least_used_scraper" class="mt-1 text-xs text-slate-400">{{ analytics.totals.least_used_scraper.count }} runs</p>
+          </article>
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5">
+            <p class="text-xs font-semibold uppercase tracking-widest text-slate-500">Most searched</p>
+            <p class="mt-3 truncate text-lg font-semibold text-white">{{ analytics.totals.most_searched_keyword?.keyword || 'No searches yet' }}</p>
+            <p *ngIf="analytics.totals.most_searched_keyword" class="mt-1 text-xs text-amber-300">{{ analytics.totals.most_searched_keyword.count }} searches</p>
+          </article>
+        </div>
+
+        <div class="mt-4 grid gap-4 xl:grid-cols-2">
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="font-semibold text-white">Scraper usage distribution</h3>
+                <p class="mt-1 text-xs text-slate-400">All configured scrapers, including zero-run rows.</p>
+              </div>
+              <span class="rounded-lg border border-white/10 bg-[#071426] px-2.5 py-1 text-xs text-slate-400">{{ analyticsTotalExecutions }} runs</span>
+            </div>
+
+            <div *ngIf="usageSegments.length === 0" class="mt-5 text-sm text-slate-400">No scrapers configured.</div>
+            <div *ngIf="usageSegments.length > 0" class="mt-5 grid items-center gap-6 sm:grid-cols-[190px_minmax(0,1fr)]">
+              <div class="relative mx-auto h-44 w-44">
+                <svg viewBox="0 0 42 42" class="h-full w-full -rotate-90" role="img" aria-label="Scraper usage doughnut chart">
+                  <circle cx="21" cy="21" r="15.9155" fill="none" stroke="#071426" stroke-width="6"></circle>
+                  <circle
+                    *ngFor="let segment of usageSegments"
+                    cx="21"
+                    cy="21"
+                    r="15.9155"
+                    fill="none"
+                    [attr.stroke]="segment.color"
+                    stroke-width="6"
+                    [attr.stroke-dasharray]="segment.dashArray"
+                    [attr.stroke-dashoffset]="segment.dashOffset"
+                    class="transition-all duration-500"
+                  >
+                    <title>{{ segment.name }}: {{ segment.count }} runs ({{ segment.percentage }}%)</title>
+                  </circle>
+                </svg>
+                <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span class="text-3xl font-semibold text-white">{{ analyticsTotalExecutions }}</span>
+                  <span class="text-[10px] uppercase tracking-widest text-slate-500">Total runs</span>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div *ngFor="let segment of usageSegments" class="flex items-center justify-between gap-3 text-xs">
+                  <span class="flex min-w-0 items-center gap-2 text-slate-300">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-full" [style.background-color]="segment.color"></span>
+                    <span class="truncate">{{ segment.name }}</span>
+                  </span>
+                  <span class="shrink-0 text-slate-500">{{ segment.count }} · {{ segment.percentage }}%</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="font-semibold text-white">Search activity</h3>
+                <p class="mt-1 text-xs text-slate-400">Searches recorded per day.</p>
+              </div>
+              <span class="rounded-lg border border-white/10 bg-[#071426] px-2.5 py-1 text-xs text-slate-400">Peak {{ activityPeak }}</span>
+            </div>
+
+            <div *ngIf="analytics.activity.length === 0" class="mt-5 text-sm text-slate-400">No activity data available.</div>
+            <div *ngIf="analytics.activity.length > 0" class="mt-5">
+              <div class="h-44 w-full">
+                <svg viewBox="0 0 100 48" preserveAspectRatio="none" class="h-full w-full overflow-visible" role="img" aria-label="Daily search activity line chart">
+                  <defs>
+                    <linearGradient id="activityFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.35"></stop>
+                      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0"></stop>
+                    </linearGradient>
+                  </defs>
+                  <line x1="0" y1="8" x2="100" y2="8" stroke="rgba(255,255,255,0.06)" stroke-width="0.4"></line>
+                  <line x1="0" y1="20" x2="100" y2="20" stroke="rgba(255,255,255,0.06)" stroke-width="0.4"></line>
+                  <line x1="0" y1="32" x2="100" y2="32" stroke="rgba(255,255,255,0.06)" stroke-width="0.4"></line>
+                  <line x1="0" y1="44" x2="100" y2="44" stroke="rgba(255,255,255,0.1)" stroke-width="0.4"></line>
+                  <polygon [attr.points]="activityAreaPolyline" fill="url(#activityFill)"></polygon>
+                  <polyline
+                    [attr.points]="activityPolyline"
+                    fill="none"
+                    stroke="#fbbf24"
+                    stroke-width="1.4"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                    vector-effect="non-scaling-stroke"
+                  ></polyline>
+                  <g *ngFor="let point of activityPoints">
+                    <circle [attr.cx]="point.x" [attr.cy]="point.y" r="1.1" fill="#fbbf24" stroke="#071426" stroke-width="0.4">
+                      <title>{{ activityDateLabel(point.date) }}: {{ point.count }} searches</title>
+                    </circle>
+                  </g>
+                </svg>
+              </div>
+              <div class="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                <span>{{ activityDateLabel(analytics.activity[0].date) }}</span>
+                <span>{{ activityDateLabel(analytics.activity[analytics.activity.length - 1].date) }}</span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div class="mt-4 grid gap-4 xl:grid-cols-2">
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="font-semibold text-white">Scraper comparison</h3>
+                <p class="mt-1 text-xs text-slate-400">Execution volume and share for every scraper.</p>
+              </div>
+            </div>
+            <div class="mt-5 space-y-4">
+              <div *ngFor="let item of analytics.distribution">
+                <div class="flex items-center justify-between gap-3 text-sm">
+                  <span class="truncate text-slate-300">{{ item.name }}</span>
+                  <span class="shrink-0 text-xs text-slate-500">{{ item.count }} runs · {{ item.percentage }}%</span>
+                </div>
+                <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-[#071426]">
+                  <div class="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-amber-300" [style.width.%]="analyticsBarPercent(item.count)"></div>
+                </div>
+              </div>
+              <p *ngIf="analytics.distribution.length === 0" class="text-sm text-slate-400">No scraper executions recorded yet.</p>
+            </div>
+          </article>
+
+          <article class="rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="font-semibold text-white">Top searched keywords</h3>
+                <p class="mt-1 text-xs text-slate-400">Ranked by search volume.</p>
+              </div>
+            </div>
+            <p *ngIf="analytics.top_keywords.length === 0" class="mt-5 text-sm text-slate-400">No searches recorded yet.</p>
+            <ol *ngIf="analytics.top_keywords.length > 0" class="mt-5 space-y-3">
+              <li *ngFor="let item of analytics.top_keywords; let index = index" class="rounded-lg border border-white/[0.07] bg-[#071426] px-3 py-2.5">
+                <div class="flex items-center justify-between gap-3">
+                  <span class="min-w-0 break-words text-sm text-slate-300">
+                    <span class="mr-2 text-xs text-slate-500">{{ index + 1 }}.</span>{{ item.keyword }}
+                  </span>
+                  <span class="shrink-0 rounded-md border border-white/10 px-2 py-0.5 text-xs text-amber-300">{{ item.count }}</span>
+                </div>
+                <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-[#0c1d33]">
+                  <div class="h-full rounded-full bg-gradient-to-r from-amber-400 to-amber-200" [style.width.%]="keywordBarPercent(item.count)"></div>
+                </div>
+              </li>
+            </ol>
+          </article>
+        </div>
+
+        <article class="mt-4 overflow-hidden rounded-xl border border-white/10 bg-[#0c1d33]">
+          <div class="border-b border-white/10 px-5 py-4">
+            <h3 class="font-semibold text-white">Per-scraper performance</h3>
+          </div>
+          <div class="divide-y divide-white/[0.07]">
+            <div *ngFor="let scraper of analytics.scrapers" class="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0">
+                <p class="font-medium text-slate-100">{{ scraper.name }}</p>
+                <p class="mt-1 text-xs text-slate-500">
+                  {{ scraper.cache_days }}-day cache ·
+                  {{ scraper.enabled ? 'Enabled' : 'Disabled' }} ·
+                  {{ scraper.available ? 'Available' : 'Unavailable' }}
+                </p>
+              </div>
+              <div class="flex flex-wrap gap-2 text-xs">
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-300">{{ scraper.execution_count }} runs</span>
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-emerald-300">{{ scraper.success_count }} successful</span>
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-rose-300">{{ scraper.failed_count }} failed</span>
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-amber-300">{{ scraper.empty_count }} empty</span>
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-amber-300">{{ scraper.success_rate }}% success</span>
+                <span class="rounded-md border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-500">
+                  Last success:
+                  {{ scraper.last_success_at ? (scraper.last_success_at | date: 'medium') : 'Never' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </ng-container>
+    </section>
+
     <!-- User management -->
-    <section *ngIf="user && !loading" class="mt-9">
+    <section *ngIf="user && !loading && activeView === 'users'" class="mt-6">
 
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>

@@ -7,7 +7,8 @@ import {
   AuthUser,
   ScraperInfo,
   ScraperMarketplace,
-  ScraperProduct
+  ScraperProduct,
+  WishlistItem
 } from '../auth-serv';
 
 interface ScraperResultGroup {
@@ -87,6 +88,27 @@ export class UserDashboard implements OnInit, OnDestroy {
   selectedReviews: NormalizedReview[] = [];
   reviewGalleryIndex: Record<number, number> = {};
   lightboxImage = '';
+  filtersOpen = false;
+  filtersError = '';
+  filterPlatform = 'all';
+  filterBrand = 'all';
+  filterCategory = 'all';
+  filterMinPrice: number | null = null;
+  filterMaxPrice: number | null = null;
+  targetBudget: number | null = null;
+  filterDraftCategory = 'auto';
+  filterDraftScraperIds: string[] = [];
+  filterDraftPlatform = 'all';
+  filterDraftBrand = 'all';
+  filterDraftCategoryValue = 'all';
+  filterDraftMinPrice: number | null = null;
+  filterDraftMaxPrice: number | null = null;
+  filterDraftTargetBudget: number | null = null;
+  wishlistItems: WishlistItem[] = [];
+  wishlistOpen = false;
+  wishlistLoading = false;
+  wishlistError = '';
+  private wishlistBusyKeys = new Set<string>();
   private bodyOverflowBeforeModal = '';
 
   constructor(
@@ -108,6 +130,10 @@ export class UserDashboard implements OnInit, OnDestroy {
       this.closeLightbox();
       return;
     }
+    if (this.filtersOpen) {
+      this.closeFilters();
+      return;
+    }
     if (this.selectedProduct) {
       this.clearSelectedProduct();
     }
@@ -127,6 +153,7 @@ export class UserDashboard implements OnInit, OnDestroy {
         this.user = user;
         this.loading = false;
         this.loadScrapers();
+        this.loadWishlist();
       },
       error: (error) => {
         this.loading = false;
@@ -153,6 +180,7 @@ export class UserDashboard implements OnInit, OnDestroy {
           (scraper) => scraper.enabled
         );
         this.selectedScraperIds = this.scrapers.map((scraper) => scraper.id);
+        this.filterDraftScraperIds = [...this.selectedScraperIds];
         this.scrapersLoading = false;
       },
       error: (error) => {
@@ -167,23 +195,57 @@ export class UserDashboard implements OnInit, OnDestroy {
     });
   }
 
-  toggleScraper(scraperId: string, event: Event): void {
+  loadWishlist(): void {
+    this.wishlistLoading = true;
+    this.wishlistError = '';
+
+    this.auth.getWishlist().subscribe({
+      next: (response) => {
+        this.wishlistItems = response.items;
+        this.wishlistLoading = false;
+      },
+      error: (error) => {
+        this.wishlistLoading = false;
+        this.wishlistError = this.apiErrorMessage(
+          error,
+          'Unable to load your wishlist.'
+        );
+      }
+    });
+  }
+
+  toggleDraftScraper(scraperId: string, event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
 
-    if (checked && !this.selectedScraperIds.includes(scraperId)) {
-      this.selectedScraperIds = [...this.selectedScraperIds, scraperId];
+    if (checked && !this.filterDraftScraperIds.includes(scraperId)) {
+      this.filterDraftScraperIds = [...this.filterDraftScraperIds, scraperId];
       return;
     }
 
     if (!checked) {
-      this.selectedScraperIds = this.selectedScraperIds.filter(
+      this.filterDraftScraperIds = this.filterDraftScraperIds.filter(
         (id) => id !== scraperId
       );
     }
   }
 
-  isScraperSelected(scraperId: string): boolean {
-    return this.selectedScraperIds.includes(scraperId);
+  isDraftScraperSelected(scraperId: string): boolean {
+    return this.filterDraftScraperIds.includes(scraperId);
+  }
+
+  get allDraftScrapersSelected(): boolean {
+    return (
+      this.scrapers.length > 0 &&
+      this.filterDraftScraperIds.length === this.scrapers.length
+    );
+  }
+
+  selectAllDraftScrapers(): void {
+    this.filterDraftScraperIds = this.scrapers.map((scraper) => scraper.id);
+  }
+
+  clearDraftScrapers(): void {
+    this.filterDraftScraperIds = [];
   }
 
   search(): void {
@@ -216,6 +278,7 @@ export class UserDashboard implements OnInit, OnDestroy {
     this.scraperStatuses = {};
     this.scraperDurations = {};
     this.searchedMarketplaces = [];
+    this.filtersOpen = false;
     this.clearSelectedProduct();
 
     this.auth.searchScrapers(keyword, this.selectedScraperIds, this.category).subscribe({
@@ -228,7 +291,8 @@ export class UserDashboard implements OnInit, OnDestroy {
               id: marketplace.id,
               name: marketplace.name,
               enabled: true,
-              available: true
+              available: true,
+              cache_days: 15
             }))
           : selectedScrapers;
 
@@ -282,10 +346,467 @@ export class UserDashboard implements OnInit, OnDestroy {
   }
 
   get totalProducts(): number {
-    return this.resultGroups.reduce(
+    return this.filteredResultGroups.reduce(
       (total, group) => total + group.products.length,
       0
     );
+  }
+
+  get filterPlatformOptions(): Array<{ id: string; name: string }> {
+    const seen = new Set<string>();
+    return this.resultGroups
+      .map((group) => ({
+        id: group.scraper.id,
+        name: group.scraper.name
+      }))
+      .filter((option) => {
+        if (seen.has(option.id)) {
+          return false;
+        }
+        seen.add(option.id);
+        return true;
+      });
+  }
+
+  get filterBrandOptions(): string[] {
+    return this.collectProductValues((product) => this.productBrand(product));
+  }
+
+  get filterCategoryOptions(): string[] {
+    return this.collectProductValues((product) => this.productCategory(product));
+  }
+
+  get activeFilterCount(): number {
+    let count = 0;
+    if (this.category !== 'auto') {
+      count += 1;
+    }
+    if (
+      this.scrapers.length > 0 &&
+      this.selectedScraperIds.length !== this.scrapers.length
+    ) {
+      count += 1;
+    }
+    if (this.filterPlatform !== 'all') {
+      count += 1;
+    }
+    if (this.filterBrand !== 'all') {
+      count += 1;
+    }
+    if (this.filterCategory !== 'all') {
+      count += 1;
+    }
+    if (this.filterMinPrice !== null) {
+      count += 1;
+    }
+    if (this.filterMaxPrice !== null) {
+      count += 1;
+    }
+    if (this.targetBudget !== null) {
+      count += 1;
+    }
+    return count;
+  }
+
+  get activeCategoryLabel(): string {
+    return (
+      this.categoryOptions.find((option) => option.value === this.category)
+        ?.label ?? 'Auto Detect'
+    );
+  }
+
+  get selectedMarketplaceLabel(): string {
+    if (this.scrapers.length === 0) {
+      return 'No marketplaces';
+    }
+    if (this.selectedScraperIds.length === this.scrapers.length) {
+      return 'All marketplaces';
+    }
+    if (this.selectedScraperIds.length === 0) {
+      return 'No marketplaces selected';
+    }
+    return `${this.selectedScraperIds.length} of ${this.scrapers.length} marketplaces`;
+  }
+
+  get targetBudgetLabel(): string {
+    return this.targetBudget === null
+      ? ''
+      : this.targetBudget.toLocaleString();
+  }
+
+  get appliedPriceLabel(): string {
+    if (this.filterMinPrice === null && this.filterMaxPrice === null) {
+      return '';
+    }
+    if (this.filterMinPrice !== null && this.filterMaxPrice !== null) {
+      return `PKR ${this.filterMinPrice.toLocaleString()} – ${this.filterMaxPrice.toLocaleString()}`;
+    }
+    if (this.filterMinPrice !== null) {
+      return `From PKR ${this.filterMinPrice.toLocaleString()}`;
+    }
+    return this.filterMaxPrice === null
+      ? ''
+      : `Up to PKR ${this.filterMaxPrice.toLocaleString()}`;
+  }
+
+  get filteredResultGroups(): ScraperResultGroup[] {
+    const min = this.filterMinPrice;
+    const max = this.filterMaxPrice;
+
+    let groups = this.resultGroups
+      .filter(
+        (group) =>
+          this.selectedScraperIds.length === 0 ||
+          this.selectedScraperIds.includes(group.scraper.id)
+      )
+      .filter(
+        (group) =>
+          this.filterPlatform === 'all' ||
+          group.scraper.id === this.filterPlatform
+      )
+      .map((group) => ({
+        scraper: group.scraper,
+        products: group.products.filter((product) => {
+          const brand = this.productBrand(product);
+          const category = this.productCategory(product);
+
+          if (
+            this.filterBrand !== 'all' &&
+            (brand || 'Other') !== this.filterBrand
+          ) {
+            return false;
+          }
+
+          if (
+            this.filterCategory !== 'all' &&
+            (category || 'Other') !== this.filterCategory
+          ) {
+            return false;
+          }
+
+          if (min === null && max === null) {
+            return true;
+          }
+
+          const price = this.productPriceValue(product);
+          if (price === null) {
+            return true;
+          }
+          if (min !== null && price < min) {
+            return false;
+          }
+          if (max !== null && price > max) {
+            return false;
+          }
+          return true;
+        })
+      }))
+      .filter((group) => group.products.length > 0);
+
+    if (this.targetBudget !== null) {
+      groups = this.sortGroupsByTarget(groups, this.targetBudget);
+    }
+
+    return groups;
+  }
+
+  openFilters(): void {
+    this.filterDraftCategory = this.category;
+    this.filterDraftScraperIds = [...this.selectedScraperIds];
+    this.filterDraftPlatform = this.filterPlatform;
+    this.filterDraftBrand = this.filterBrand;
+    this.filterDraftCategoryValue = this.filterCategory;
+    this.filterDraftMinPrice = this.filterMinPrice;
+    this.filterDraftMaxPrice = this.filterMaxPrice;
+    this.filterDraftTargetBudget = this.targetBudget;
+    this.filtersError = '';
+    this.filtersOpen = true;
+  }
+
+  closeFilters(): void {
+    this.filtersOpen = false;
+    this.filtersError = '';
+  }
+
+  toggleFilters(): void {
+    if (this.filtersOpen) {
+      this.closeFilters();
+    } else {
+      this.openFilters();
+    }
+  }
+
+  resetDraftFilters(): void {
+    this.filterDraftCategory = 'auto';
+    this.filterDraftScraperIds = this.scrapers.map((scraper) => scraper.id);
+    this.filterDraftPlatform = 'all';
+    this.filterDraftBrand = 'all';
+    this.filterDraftCategoryValue = 'all';
+    this.filterDraftMinPrice = null;
+    this.filterDraftMaxPrice = null;
+    this.filterDraftTargetBudget = null;
+    this.filtersError = '';
+  }
+
+  applyFilters(): void {
+    const minPrice = this.nonNegativeNumber(this.filterDraftMinPrice);
+    const maxPrice = this.nonNegativeNumber(this.filterDraftMaxPrice);
+    const targetBudget = this.nonNegativeNumber(
+      this.filterDraftTargetBudget
+    );
+
+    if (this.filterDraftScraperIds.length === 0) {
+      this.filtersError = 'Select at least one active marketplace.';
+      return;
+    }
+    if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+      this.filtersError = 'Minimum price cannot be greater than maximum price.';
+      return;
+    }
+
+    this.category = this.filterDraftCategory;
+    this.selectedScraperIds = [...this.filterDraftScraperIds];
+    this.filterPlatform = this.filterDraftPlatform;
+    this.filterBrand = this.filterDraftBrand;
+    this.filterCategory = this.filterDraftCategoryValue;
+    this.filterMinPrice = minPrice;
+    this.filterMaxPrice = maxPrice;
+    this.targetBudget = targetBudget;
+    this.filtersError = '';
+    this.filtersOpen = false;
+
+    if (this.keyword.trim()) {
+      this.search();
+    }
+  }
+
+  clearFilters(): void {
+    this.category = 'auto';
+    this.selectedScraperIds = this.scrapers.map((scraper) => scraper.id);
+    this.filterPlatform = 'all';
+    this.filterBrand = 'all';
+    this.filterCategory = 'all';
+    this.filterMinPrice = null;
+    this.filterMaxPrice = null;
+    this.targetBudget = null;
+  }
+
+  isOverBudget(product: ScraperProduct): boolean {
+    if (this.targetBudget === null) {
+      return false;
+    }
+    const price = this.productPriceValue(product);
+    return price !== null && price > this.targetBudget;
+  }
+
+  budgetStatusLabel(product: ScraperProduct): string {
+    if (this.targetBudget === null) {
+      return '';
+    }
+    const price = this.productPriceValue(product);
+    if (price === null) {
+      return 'Price unavailable';
+    }
+    const difference = Math.abs(price - this.targetBudget);
+    const formatted = difference.toLocaleString(undefined, {
+      maximumFractionDigits: 0
+    });
+    return price <= this.targetBudget
+      ? `PKR ${formatted} under target`
+      : `PKR ${formatted} over target`;
+  }
+
+  private sortGroupsByTarget(
+    groups: ScraperResultGroup[],
+    target: number
+  ): ScraperResultGroup[] {
+    const hasWithinBudget = groups.some((group) =>
+      group.products.some((product) => {
+        const price = this.productPriceValue(product);
+        return price !== null && price <= target;
+      })
+    );
+
+    return groups
+      .map((group) => ({
+        scraper: group.scraper,
+        products: group.products
+          .filter((product) => {
+            const price = this.productPriceValue(product);
+            if (price === null) {
+              return true;
+            }
+            return !hasWithinBudget || price <= target;
+          })
+          .sort((left, right) => {
+            const leftPrice = this.productPriceValue(left);
+            const rightPrice = this.productPriceValue(right);
+            if (leftPrice === null && rightPrice === null) {
+              return 0;
+            }
+            if (leftPrice === null) {
+              return 1;
+            }
+            if (rightPrice === null) {
+              return -1;
+            }
+            return hasWithinBudget
+              ? rightPrice - leftPrice
+              : leftPrice - rightPrice;
+          })
+      }))
+      .filter((group) => group.products.length > 0);
+  }
+
+  private nonNegativeNumber(value: number | null): number | null {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return null;
+    }
+    return Math.max(0, Math.round(value));
+  }
+
+  private collectProductValues(
+    read: (product: ScraperProduct) => string
+  ): string[] {
+    const values = new Set<string>();
+    for (const group of this.resultGroups) {
+      for (const product of group.products) {
+        values.add(read(product) || 'Other');
+      }
+    }
+    return [...values].sort((left, right) => left.localeCompare(right));
+  }
+
+  private productPriceValue(product: ScraperProduct): number | null {
+    return this.numericValue(product.price ?? product['current_price']);
+  }
+
+  wishlistProductKey(product: ScraperProduct): string {
+    return (
+      this.productUrl(product) ||
+      [this.asText(product.platform), this.productTitle(product)]
+        .filter((value) => Boolean(value))
+        .join('|')
+    );
+  }
+
+  isWishlisted(product: ScraperProduct): boolean {
+    const key = this.wishlistProductKey(product);
+    return this.wishlistItems.some((item) => item.product_key === key);
+  }
+
+  isWishlistBusy(product: ScraperProduct): boolean {
+    return this.wishlistBusyKeys.has(this.wishlistProductKey(product));
+  }
+
+  toggleWishlist(
+    product: ScraperProduct,
+    scraperName: string,
+    event?: Event
+  ): void {
+    event?.stopPropagation();
+    const key = this.wishlistProductKey(product);
+    if (!key || this.wishlistBusyKeys.has(key)) {
+      return;
+    }
+
+    const existing = this.wishlistItems.find(
+      (item) => item.product_key === key
+    );
+    this.wishlistBusyKeys.add(key);
+
+    if (existing) {
+      this.auth.removeWishlistItem(existing.id).subscribe({
+        next: () => {
+          this.wishlistItems = this.wishlistItems.filter(
+            (item) => item.id !== existing.id
+          );
+          this.wishlistBusyKeys.delete(key);
+        },
+        error: (error) => {
+          this.wishlistBusyKeys.delete(key);
+          this.wishlistError = this.apiErrorMessage(
+            error,
+            'Unable to remove this item from your wishlist.'
+          );
+        }
+      });
+      return;
+    }
+
+    this.auth
+      .addWishlistItem({
+        product_key: key,
+        title: this.productTitle(product),
+        product_url: this.productUrl(product) || null,
+        image: this.productImage(product) || null,
+        platform: this.asText(product.platform) || scraperName,
+        price_text: this.productPrice(product) || null,
+        product_data: product
+      })
+      .subscribe({
+        next: (item) => {
+          this.wishlistItems = [item, ...this.wishlistItems];
+          this.wishlistBusyKeys.delete(key);
+          this.wishlistError = '';
+        },
+        error: (error) => {
+          this.wishlistBusyKeys.delete(key);
+          this.wishlistError = this.apiErrorMessage(
+            error,
+            'Unable to add this item to your wishlist.'
+          );
+        }
+      });
+  }
+
+  removeWishlistItem(item: WishlistItem, event?: Event): void {
+    event?.stopPropagation();
+    if (this.wishlistBusyKeys.has(item.product_key)) {
+      return;
+    }
+    this.wishlistBusyKeys.add(item.product_key);
+    this.auth.removeWishlistItem(item.id).subscribe({
+      next: () => {
+        this.wishlistItems = this.wishlistItems.filter(
+          (wishlistItem) => wishlistItem.id !== item.id
+        );
+        this.wishlistBusyKeys.delete(item.product_key);
+      },
+      error: (error) => {
+        this.wishlistBusyKeys.delete(item.product_key);
+        this.wishlistError = this.apiErrorMessage(
+          error,
+          'Unable to remove this item from your wishlist.'
+        );
+      }
+    });
+  }
+
+  selectWishlistItem(item: WishlistItem): void {
+    this.selectProduct(
+      item.product_data,
+      item.platform || 'Wishlist'
+    );
+  }
+
+  toggleWishlistSection(): void {
+    this.wishlistOpen = !this.wishlistOpen;
+    if (this.wishlistOpen && this.wishlistItems.length === 0) {
+      this.loadWishlist();
+    }
+  }
+
+  wishlistPrice(item: WishlistItem): string {
+    return item.price_text || this.productPrice(item.product_data);
+  }
+
+  wishlistImage(item: WishlistItem): string {
+    return item.image || this.productImage(item.product_data);
+  }
+
+  wishlistUrl(item: WishlistItem): string {
+    return item.product_url || this.productUrl(item.product_data);
   }
 
   durationLabel(seconds: number | undefined): string {
