@@ -201,6 +201,45 @@ async def startup():
                 "last_login_method VARCHAR(20)"
             )
         )
+        await connection.execute(
+            text(
+                "ALTER TABLE products ADD COLUMN IF NOT EXISTS "
+                "previous_price NUMERIC(14,2)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE product_price_history ADD COLUMN IF NOT EXISTS "
+                "old_price NUMERIC(14,2)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE product_price_history ADD COLUMN IF NOT EXISTS "
+                "new_price NUMERIC(14,2)"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE product_price_history ADD COLUMN IF NOT EXISTS "
+                "recorded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()"
+            )
+        )
+        await connection.execute(
+            text(
+                "ALTER TABLE product_price_history ADD COLUMN IF NOT EXISTS "
+                "scraper_name VARCHAR(100)"
+            )
+        )
+        await connection.execute(
+            text(
+                "UPDATE product_price_history SET "
+                "old_price = COALESCE(old_price, original_price), "
+                "new_price = COALESCE(new_price, current_price), "
+                "recorded_at = COALESCE(recorded_at, observed_at) "
+                "WHERE old_price IS NULL OR new_price IS NULL OR recorded_at IS NULL"
+            )
+        )
         product_indexes = (
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_products_identity_key "
             "ON products (identity_key)",
@@ -214,6 +253,8 @@ async def startup():
             "ON products (last_fetched_at)",
             "CREATE INDEX IF NOT EXISTS ix_products_search_tokens "
             "ON products USING GIN (search_tokens)",
+            "CREATE INDEX IF NOT EXISTS ix_product_price_history_recorded_at "
+            "ON product_price_history (recorded_at)",
         )
         for statement in product_indexes:
             await connection.execute(text(statement))
@@ -238,20 +279,47 @@ async def shutdown():
 # Request schemas
 # ----------------------------
 
+PASSWORD_POLICY_MESSAGE = (
+    "Password must be at least 8 characters and include an uppercase letter, "
+    "a lowercase letter, a number, and a special character. Spaces are not allowed."
+)
+
+
+def validate_password_strength(password: str) -> str:
+    if not isinstance(password, str):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=PASSWORD_POLICY_MESSAGE)
+    if len(password) < 8 or len(password) > 72 or any(ch.isspace() for ch in password):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=PASSWORD_POLICY_MESSAGE)
+    has_upper = any(ch.isupper() for ch in password)
+    has_lower = any(ch.islower() for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    has_special = any((not ch.isalnum()) for ch in password)
+    if not (has_upper and has_lower and has_digit and has_special):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=PASSWORD_POLICY_MESSAGE)
+    return password
+
+
+def normalize_otp_code(value: str) -> str:
+    otp = (value or "").strip()
+    if not otp.isdigit() or len(otp) != OTP_LENGTH:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 6-digit verification code.")
+    return otp
+
+
 class SignupRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=128)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
 
 
 class LoginRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=1, max_length=128)
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=72)
 
 
 class VerifyOTPRequest(BaseModel):
     challenge_id: str = Field(min_length=1, max_length=128)
-    otp: str = Field(pattern=r"^\d{6}$")
+    otp: str = Field(min_length=6, max_length=6)
 
 
 class ResendOTPRequest(BaseModel):
@@ -259,12 +327,12 @@ class ResendOTPRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: EmailStr
 
 
 class ResetPasswordRequest(BaseModel):
     reset_token: str = Field(min_length=1, max_length=256)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
 
 
 class GoogleLoginRequest(BaseModel):

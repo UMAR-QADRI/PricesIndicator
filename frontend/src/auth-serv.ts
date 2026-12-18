@@ -79,7 +79,21 @@ export interface ScraperInfo {
   cache_days: number;
 }
 
+export interface ProductPriceHistoryEntry {
+  old_price: number | null;
+  new_price: number | null;
+  currency: string | null;
+  scraper_name: string | null;
+  recorded_at: string | null;
+}
+
 export interface ScraperProduct {
+  id?: number | null;
+  identity_key?: string | null;
+  previous_price?: number | null;
+  price_change?: number | null;
+  price_change_percent?: number | null;
+  price_history?: ProductPriceHistoryEntry[];
   title?: string | null;
   price?: string | number | null;
   original_price?: string | number | null;
@@ -503,6 +517,57 @@ export class AuthServ {
     return this.updateScraperSettings(scraperId, { enabled });
   }
 
+  getUserId(): number | null {
+    const raw = localStorage.getItem('user_id');
+    if (!raw) {
+      return null;
+    }
+    const id = Number(raw);
+    return Number.isFinite(id) ? id : null;
+  }
+
+  saveUser(user: AuthUser): void {
+    localStorage.setItem('user_id', String(user.id));
+  }
+
+  wishlistStorageKey(): string | null {
+    const id = this.getUserId();
+    return id ? `prices_indicator_wishlist_${id}` : null;
+  }
+
+  readLocalWishlist<T = unknown>(): T[] {
+    const key = this.wishlistStorageKey();
+    if (!key) {
+      return [];
+    }
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  writeLocalWishlist(items: unknown[]): void {
+    const key = this.wishlistStorageKey();
+    if (!key) {
+      return;
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(items));
+    } catch {
+      // Storage failures are non-fatal; database remains authoritative.
+    }
+  }
+
+  clearLocalWishlist(): void {
+    const key = this.wishlistStorageKey();
+    if (key) {
+      localStorage.removeItem(key);
+    }
+  }
+
   savetoken(token: string): void {
     localStorage.setItem('access_token', token);
   }
@@ -533,6 +598,7 @@ export class AuthServ {
 
   clearSession(): void {
     localStorage.removeItem('access_token');
+    localStorage.removeItem('user_id');
     this.clearOtpSession();
     this.clearPasswordResetSession();
   }

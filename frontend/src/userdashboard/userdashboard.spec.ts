@@ -38,6 +38,9 @@ describe('UserDashboard', () => {
       wishlistItems = [];
       return of(undefined);
     },
+    saveUser: () => undefined,
+    readLocalWishlist: () => [],
+    writeLocalWishlist: () => undefined,
     searchScrapers: (...args: any[]) => {
       lastSearchArgs = args;
       return of(searchResponse);
@@ -128,6 +131,77 @@ describe('UserDashboard', () => {
     expect(component.activeReviewImage(0)).toBe('https://example.com/b.jpg');
     expect(fixture.nativeElement.querySelectorAll('img[alt="Review image"]').length).toBeGreaterThan(0);
     expect(fixture.nativeElement.textContent).not.toContain('"images"');
+  });
+
+  it('renders recorded price history in product details', () => {
+    component.selectProduct(
+      {
+        title: 'Tracked Product',
+        price: 'PKR 100',
+        currency: 'PKR',
+        price_history: [
+          {
+            old_price: 150,
+            new_price: 120,
+            currency: 'PKR',
+            scraper_name: 'Daraz',
+            recorded_at: '2026-01-01T00:00:00Z'
+          },
+          {
+            old_price: 120,
+            new_price: 100,
+            currency: 'PKR',
+            scraper_name: 'Daraz',
+            recorded_at: '2026-02-01T00:00:00Z'
+          }
+        ]
+      },
+      'Daraz'
+    );
+    fixture.detectChanges();
+
+    expect(component.priceHistoryPoints(component.selectedProduct!).length).toBe(2);
+    expect(fixture.nativeElement.textContent).toContain('Price history');
+    expect(fixture.nativeElement.querySelector('svg[aria-label="Product price history"]')).toBeTruthy();
+  });
+
+  it('shows an empty state instead of a chart when no history exists', () => {
+    component.selectProduct({ title: 'Untracked Product', price: 'PKR 100' }, 'Daraz');
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('No price history available for this product yet.');
+    expect(fixture.nativeElement.querySelector('svg[aria-label="Product price history"]')).toBeNull();
+  });
+
+  it('distinguishes history loading and API error states from an empty history', () => {
+    component.selectProduct({ title: 'Loading Product', price: 'PKR 100' }, 'Daraz');
+    component.searching = true;
+    fixture.detectChanges();
+
+    expect(component.priceHistoryState(component.selectedProduct)).toBe('loading');
+    expect(fixture.nativeElement.textContent).toContain('Loading price history...');
+
+    component.searching = false;
+    component.searchError = 'History request failed.';
+    fixture.detectChanges();
+
+    expect(component.priceHistoryState(component.selectedProduct)).toBe('error');
+    expect(fixture.nativeElement.textContent).toContain('Unable to load price history.');
+    expect(fixture.nativeElement.textContent).not.toContain('No price history available for this product yet.');
+  });
+
+  it('shows the description automatically with a fallback for missing content', () => {
+    component.selectProduct({ title: 'Described Product', description: 'First line\nSecond line' }, 'Daraz');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('First line');
+    expect(fixture.nativeElement.textContent).toContain('Second line');
+
+    component.selectProduct({ title: 'Undescribed Product' }, 'Daraz');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Description unavailable');
   });
 
   it('renders detail sections without raw null or undefined values', () => {

@@ -37,14 +37,54 @@ def _reviews_to_response(reviews: list[ProductReview]) -> list[dict[str, Any]]:
     return result
 
 
+def _price_history_to_response(entries: list[ProductPriceHistory]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        old_price = entry.old_price if entry.old_price is not None else entry.original_price
+        new_price = entry.new_price if entry.new_price is not None else entry.current_price
+        items.append(
+            {
+                "old_price": float(old_price) if old_price is not None else None,
+                "new_price": float(new_price) if new_price is not None else None,
+                "currency": entry.currency,
+                "scraper_name": entry.scraper_name,
+                "recorded_at": (entry.recorded_at or entry.observed_at).isoformat()
+                if (entry.recorded_at or entry.observed_at)
+                else None,
+            }
+        )
+    return items
+
+
 def product_to_response(product: Product) -> dict[str, Any]:
+    history_entries = sorted(
+        list(getattr(product, "price_history", []) or []),
+        key=lambda item: item.recorded_at or item.observed_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )[:20]
+    previous_price = (
+        float(product.previous_price) if product.previous_price is not None else None
+    )
+    current_price = float(product.current_price) if product.current_price is not None else None
+    price_change = None
+    price_change_percent = None
+    if previous_price is not None and current_price is not None:
+        price_change = round(current_price - previous_price, 2)
+        if previous_price != 0:
+            price_change_percent = round((price_change / previous_price) * 100, 2)
+
     response: dict[str, Any] = {
+        "id": product.id,
+        "identity_key": product.identity_key,
         "title": product.product_name,
         "name": product.product_name,
         "product_name": product.product_name,
         "normalized_product_name": product.normalized_product_name,
-        "price": float(product.current_price) if product.current_price is not None else None,
-        "current_price": float(product.current_price) if product.current_price is not None else None,
+        "price": current_price,
+        "current_price": current_price,
+        "previous_price": previous_price,
+        "price_change": price_change,
+        "price_change_percent": price_change_percent,
         "original_price": float(product.original_price) if product.original_price is not None else None,
         "discount_percentage": (
             float(product.discount_percentage)
@@ -71,6 +111,7 @@ def product_to_response(product: Product) -> dict[str, Any]:
         "rating": float(product.rating) if product.rating is not None else None,
         "review_count": product.review_count,
         "reviews": _reviews_to_response(product.reviews),
+        "price_history": _price_history_to_response(history_entries),
         "price_timestamp": product.price_timestamp.isoformat() if product.price_timestamp else None,
         "last_fetched_at": product.last_fetched_at.isoformat() if product.last_fetched_at else None,
         "updated_at": product.updated_at.isoformat() if product.updated_at else None,
@@ -99,18 +140,26 @@ async def upsert_products(
         )
         product = result.scalar_one_or_none()
 
+        now = datetime.now(timezone.utc)
+        incoming_current = item["current_price"]
+        incoming_original = item["original_price"]
+        incoming_currency = item["currency"]
+
         if product is None:
             product = Product(identity_key=identity_key)
             session.add(product)
-            new_price = True
+            is_new = True
+            price_changed = False
+            old_price = None
         else:
-            new_price = (
-                product.current_price != item["current_price"]
-                or product.original_price != item["original_price"]
-                or product.currency != item["currency"]
+            is_new = False
+            old_price = product.current_price
+            price_changed = (
+                old_price is not None
+                and incoming_current is not None
+                and old_price != incoming_current
             )
 
-        now = datetime.now(timezone.utc)
         product.product_name = item["product_name"]
         product.normalized_product_name = item["normalized_product_name"] or ""
         product.brand = item["brand"]
@@ -120,11 +169,20 @@ async def upsert_products(
         product.specifications = item["specifications"]
         product.description = item["description"]
         product.attributes = item["attributes"]
-        product.current_price = item["current_price"]
-        product.original_price = item["original_price"]
+        # Never overwrite a valid stored price with invalid/null scraper data.
+        if incoming_current is not None:
+            if (not is_new) and price_changed:
+                product.previous_price = old_price
+            product.current_price = incoming_current
+        elif is_new:
+            product.current_price = None
+        if incoming_original is not None or is_new:
+            product.original_price = incoming_original
         product.discount_percentage = item["discount_percentage"]
-        product.currency = item["currency"]
-        product.price_timestamp = item["price_timestamp"]
+        if incoming_currency or is_new:
+            product.currency = incoming_currency
+        if item["price_timestamp"] is not None or is_new:
+            product.price_timestamp = item["price_timestamp"]
         product.marketplace_name = item["marketplace_name"]
         product.seller_name = item["seller_name"]
         product.product_url = item["product_url"]
@@ -159,14 +217,18 @@ async def upsert_products(
                 )
             )
 
-        if new_price:
+        if price_changed:
             session.add(
                 ProductPriceHistory(
                     product_id=product.id,
-                    current_price=item["current_price"],
-                    original_price=item["original_price"],
-                    currency=item["currency"],
+                    old_price=old_price,
+                    new_price=incoming_current,
+                    current_price=incoming_current,
+                    original_price=incoming_original,
+                    currency=incoming_currency or product.currency,
+                    scraper_name=item["scraper_name"],
                     observed_at=now,
+                    recorded_at=now,
                 )
             )
         saved += 1
@@ -243,7 +305,7 @@ async def search_relevant_products(
 
     result = await session.execute(
         select(Product)
-        .options(selectinload(Product.reviews))
+        .options(selectinload(Product.reviews), selectinload(Product.price_history))
         .where(
             Product.scraper_name.in_(scraper_ids),
             Product.search_tokens.overlap(tokens),

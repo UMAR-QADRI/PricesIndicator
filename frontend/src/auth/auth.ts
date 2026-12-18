@@ -34,6 +34,7 @@ declare global {
               text?: string;
               shape?: string;
               width?: number;
+              logo_alignment?: string;
             }
           ) => void;
         };
@@ -59,6 +60,9 @@ export class Auth implements AfterViewInit {
   isGoogleLoading = false;
   errorMessage = '';
   successMessage = '';
+  showLoginPassword = false;
+  showSignupPassword = false;
+  showSignupConfirmPassword = false;
 
   private googleInitialized = false;
 
@@ -76,16 +80,18 @@ export class Auth implements AfterViewInit {
       sessionStorage.removeItem('auth_success_message');
     }
 
+    const passwordPattern = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S{8,72}$/;
+
     this.isloginform = this.fb.group({
       email: ['', [Validators.required, Validators.email]],
-      password: ['', [Validators.required, Validators.minLength(8)]],
+      password: ['', [Validators.required]],
     });
 
     this.isSignupform = this.fb.group({
       name: ['', [Validators.required, Validators.maxLength(100)]],
       email: ['', [Validators.required, Validators.email]],
-      password: ['', [Validators.required, Validators.minLength(8)]],
-      confirmpassword: ['', [Validators.required, Validators.minLength(8)]],
+      password: ['', [Validators.required, Validators.pattern(passwordPattern)]],
+      confirmpassword: ['', [Validators.required]],
     });
   }
 
@@ -124,13 +130,15 @@ export class Auth implements AfterViewInit {
 
     if (container) {
       container.replaceChildren();
+      const width = Math.min(300, Math.max(240, container.clientWidth || 300));
 
       google.renderButton(container, {
         theme: 'outline',
         size: 'large',
         text: 'continue_with',
         shape: 'rectangular',
-        width: 280,
+        width,
+        logo_alignment: 'left',
       });
     }
   }
@@ -153,6 +161,9 @@ export class Auth implements AfterViewInit {
         }
 
         this.authe.savetoken(res.access_token);
+        if (res.user) {
+          this.authe.saveUser(res.user);
+        }
         void this.router.navigate([
           res.user?.role === 'admin' ? '/admin' : '/dashboard'
         ]);
@@ -165,6 +176,17 @@ export class Auth implements AfterViewInit {
     });
   }
 
+  get loginEmail() { return this.isloginform.get('email'); }
+  get loginPassword() { return this.isloginform.get('password'); }
+  get signupName() { return this.isSignupform.get('name'); }
+  get signupEmail() { return this.isSignupform.get('email'); }
+  get signupPassword() { return this.isSignupform.get('password'); }
+  get signupConfirmPassword() { return this.isSignupform.get('confirmpassword'); }
+
+  get passwordPolicyMessage(): string {
+    return 'Use at least 8 characters with uppercase, lowercase, number, and special character. No spaces.';
+  }
+
   loginsubmit(): void {
     if (this.isloginform.invalid || this.isLoading) {
       this.isloginform.markAllAsTouched();
@@ -175,7 +197,11 @@ export class Auth implements AfterViewInit {
     this.errorMessage = '';
     this.successMessage = '';
 
-    this.authe.login(this.isloginform.getRawValue()).subscribe({
+    const payload = this.isloginform.getRawValue();
+    this.authe.login({
+      email: String(payload.email || '').trim().toLowerCase(),
+      password: String(payload.password || '')
+    }).subscribe({
       next: (res) => {
         this.isLoading = false;
 
@@ -185,6 +211,7 @@ export class Auth implements AfterViewInit {
         }
 
         this.authe.savetoken(res.access_token);
+        this.authe.saveUser(res.user);
         this.authe.clearOtpSession();
 
         void this.router.navigate([
@@ -209,6 +236,7 @@ export class Auth implements AfterViewInit {
       this.isSignupform.getRawValue();
 
     if (password !== confirmpassword) {
+      this.isSignupform.get('confirmpassword')?.setErrors({ mismatch: true });
       this.errorMessage = 'Passwords do not match.';
       return;
     }

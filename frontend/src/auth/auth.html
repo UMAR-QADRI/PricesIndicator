@@ -1,226 +1,110 @@
-
-<div
-  class="relative flex min-h-screen items-center justify-center overflow-x-hidden bg-cover bg-center bg-no-repeat p-4  bg-[#071426] px-4 py-10 text-white"
-  style="background-image: url('assets/imgs/Bgpricesindicator.png');"
->
-  <!-- Dark overlay -->
-  <div class="absolute inset-0 bg-black/40"></div>
-
-  <!-- Main container -->
-  <div class="relative w-full max-w-5xl">
-
-    <!-- Mobile logo -->
-    <div class="-mt-6 flex justify-center md:hidden">
-      <img
-        src="assets/imgs/PricesIndicatorlogo-removebg-preview.png"
-        alt="Prices Indicator Logo"
-        class="h-44 w-auto object-contain drop-shadow-2xl"
-      />
+<div class="pi-auth-page">
+  <div class="pi-auth-shell">
+    <div class="pi-auth-mobile-brand">
+      <img src="assets/imgs/PricesIndicatorlogo-removebg-preview.png" alt="Prices Indicator" class="pi-auth-mobile-logo" />
     </div>
 
-    <!-- Glass container -->
-    <div class="flex w-full overflow-hidden rounded-2xl border border-white/20">
-
-      <!-- Left logo panel -->
-      <div
-        class="hidden w-1/2 items-center justify-center bg-white/5 p-8 backdrop-blur-md md:flex"
-      >
-        <img
-          src="assets/imgs/PricesIndicatorlogo-removebg-preview.png"
-          alt="Prices Indicator Logo"
-          class="w-full max-w-sm object-contain drop-shadow-2xl"
-        />
-      </div>
-
-      <!-- Divider -->
-      <div class="hidden w-px bg-white/20 md:block"></div>
-
-      <!-- Right panel -->
-      <div class="w-full bg-white/5 p-6 backdrop-blur-xl sm:p-10 md:w-1/2">
-
-        <!-- SIGNUP FORM -->
-        <div *ngIf="!isLogin">
-
-          <h1 class="mb-6 text-3xl font-bold text-white">
-            Signup
-          </h1>
-
-          <!-- Google signup -->
-          <div class="flex w-full justify-center">
-            <div id="googleSignInButton"></div>
-          </div>
-
-          <!-- OR divider -->
-          <div class="my-6 flex items-center gap-4">
-            <span class="h-px flex-1 bg-white/30"></span>
-            <p class="text-sm text-white/70">or</p>
-            <span class="h-px flex-1 bg-white/30"></span>
-          </div>
-
-          <form
-            [formGroup]="isSignupform"
-            (ngSubmit)="signupsubmit()"
-            class="space-y-4"
-          >
-            <input
-              type="text"
-              placeholder="Name"
-              formControlName="name"
-              autocomplete="name"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <input
-              type="email"
-              placeholder="Email"
-              formControlName="email"
-              autocomplete="email"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <input
-              type="password"
-              placeholder="Password"
-              formControlName="password"
-              autocomplete="new-password"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <input
-              type="password"
-              placeholder="Confirm Password"
-              formControlName="confirmpassword"
-              autocomplete="new-password"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <button
-              type="submit"
-              [disabled]="isSignupform.invalid || isLoading"
-              class="w-full rounded-lg bg-blue-900 px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {{ isLoading ? 'Creating account...' : 'Create Account' }}
-            </button>
-          </form>
-
-          <!-- Signup error -->
-          <p
-            *ngIf="errorMessage"
-            class="mt-3 text-sm text-red-300"
-            role="alert"
-          >
-            {{ errorMessage }}
-          </p>
-
-          <!-- Switch to login -->
-          <p class="mt-6 text-center text-sm text-white/80">
-            Already registered?
-            <a
-              role="button"
-              tabindex="0"
-              (click)="toggleform()"
-              (keydown.enter)="toggleform()"
-              class="cursor-pointer font-semibold text-amber-400 hover:text-amber-300 hover:underline"
-            >
-              Login
-            </a>
-          </p>
+    <div class="pi-auth-card">
+      <section class="pi-auth-brand-panel" aria-label="Prices Indicator branding">
+        <div class="pi-auth-brand-inner">
+          <img src="assets/imgs/PricesIndicatorlogo-removebg-preview.png" alt="Prices Indicator logo" class="pi-auth-logo" />
+          <p class="pi-auth-wordmark">Prices <span>Indicator</span></p>
         </div>
+      </section>
 
-        <!-- LOGIN FORM -->
-        <div *ngIf="isLogin">
+      <section class="pi-auth-form-panel">
+        <div class="pi-auth-form-wrap">
+          <p class="pi-auth-kicker">Welcome</p>
+          <h1 class="pi-auth-title">{{ isLogin ? 'Login' : 'Create account' }}</h1>
+          <p class="pi-auth-subtitle">
+            {{ isLogin ? 'Track prices across stores with one account.' : 'Create your account to save and compare products.' }}
+          </p>
 
-          <h1 class="mb-6 text-3xl font-bold text-white">
-            Login
-          </h1>
-
-          <!-- Google login -->
-          <div class="flex w-full justify-center">
-            <div id="googleSignInButton"></div>
+          <div class="pi-google-wrap">
+            <div id="googleSignInButton" class="pi-google-slot"></div>
           </div>
 
-          <!-- OR divider -->
-          <div class="my-6 flex items-center gap-4">
-            <span class="h-px flex-1 bg-white/30"></span>
-            <p class="text-sm text-white/70">or</p>
-            <span class="h-px flex-1 bg-white/30"></span>
-          </div>
+          <div class="pi-divider"><span>OR</span></div>
 
-          <form
-            [formGroup]="isloginform"
-            (ngSubmit)="loginsubmit()"
-            class="space-y-4"
-          >
-            <input
-              type="email"
-              placeholder="Email"
-              formControlName="email"
-              autocomplete="email"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <input
-              type="password"
-              placeholder="Password"
-              formControlName="password"
-              autocomplete="current-password"
-              class="w-full rounded-lg border border-white/25 bg-white/10 px-4 py-3 text-white placeholder-white/60 outline-none transition focus:border-white/60 focus:bg-white/15 focus:ring-2 focus:ring-white/20"
-            />
-
-            <div class="-mt-2 text-left">
-              <a
-                role="button"
-                tabindex="0"
-                (click)="openForgotPassword()"
-                (keydown.enter)="openForgotPassword()"
-                class="cursor-pointer text-sm font-medium text-amber-400 hover:text-amber-300 hover:underline"
-              >
-                Forgot password?
-              </a>
+          <form *ngIf="isLogin" [formGroup]="isloginform" (ngSubmit)="loginsubmit()" class="pi-auth-form" novalidate>
+            <div class="pi-field">
+              <label class="pi-label" for="loginEmail">Email</label>
+              <input id="loginEmail" class="pi-input" type="email" formControlName="email" autocomplete="email" placeholder="you@example.com" />
+              <p class="pi-field-error" *ngIf="loginEmail?.touched && loginEmail?.invalid">Enter a valid email address.</p>
             </div>
 
-            <button
-              type="submit"
-              [disabled]="isloginform.invalid || isLoading"
-              class="w-full rounded-lg bg-blue-900 px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
+            <div class="pi-field">
+              <label class="pi-label" for="loginPassword">Password</label>
+              <div class="pi-password-wrap">
+                <input id="loginPassword" class="pi-input" [type]="showLoginPassword ? 'text' : 'password'" formControlName="password" autocomplete="current-password" placeholder="Enter your password" />
+                <button type="button" class="pi-password-toggle" (click)="showLoginPassword = !showLoginPassword" [attr.aria-label]="showLoginPassword ? 'Hide password' : 'Show password'">
+                  {{ showLoginPassword ? 'Hide' : 'Show' }}
+                </button>
+              </div>
+              <p class="pi-field-error" *ngIf="loginPassword?.touched && loginPassword?.invalid">Password is required.</p>
+            </div>
+
+            <button type="submit" class="pi-btn-primary pi-btn-full" [disabled]="isloginform.invalid || isLoading || isGoogleLoading">
               {{ isLoading ? 'Logging in...' : 'Login' }}
             </button>
           </form>
 
-          <!-- Login and Google errors -->
-          <p
-            *ngIf="errorMessage"
-            class="mt-3 text-sm text-red-300"
-            role="alert"
-          >
-            {{ errorMessage }}
-          </p>
+          <form *ngIf="!isLogin" [formGroup]="isSignupform" (ngSubmit)="signupsubmit()" class="pi-auth-form" novalidate>
+            <div class="pi-field">
+              <label class="pi-label" for="signupName">Name</label>
+              <input id="signupName" class="pi-input" type="text" formControlName="name" autocomplete="name" placeholder="Your name" />
+              <p class="pi-field-error" *ngIf="signupName?.touched && signupName?.invalid">Name is required.</p>
+            </div>
 
-          <p
-            *ngIf="successMessage"
-            class="mt-3 text-sm text-emerald-300"
-            role="status"
-          >
-            {{ successMessage }}
-          </p>
+            <div class="pi-field">
+              <label class="pi-label" for="signupEmail">Email</label>
+              <input id="signupEmail" class="pi-input" type="email" formControlName="email" autocomplete="email" placeholder="you@example.com" />
+              <p class="pi-field-error" *ngIf="signupEmail?.touched && signupEmail?.invalid">Enter a valid email address.</p>
+            </div>
 
-          <!-- Switch to signup -->
-          <p class="mt-6 text-center text-sm text-white/80">
-            New here?
-            <a
-              role="button"
-              tabindex="0"
-              (click)="toggleform()"
-              (keydown.enter)="toggleform()"
-              class="cursor-pointer font-semibold text-amber-400 hover:text-amber-300 hover:underline"
-            >
-              Create Account
-            </a>
+            <div class="pi-field">
+              <label class="pi-label" for="signupPassword">Password</label>
+              <div class="pi-password-wrap">
+                <input id="signupPassword" class="pi-input" [type]="showSignupPassword ? 'text' : 'password'" formControlName="password" autocomplete="new-password" placeholder="Create a password" />
+                <button type="button" class="pi-password-toggle" (click)="showSignupPassword = !showSignupPassword" [attr.aria-label]="showSignupPassword ? 'Hide password' : 'Show password'">
+                  {{ showSignupPassword ? 'Hide' : 'Show' }}
+                </button>
+              </div>
+              <p class="pi-field-hint">{{ passwordPolicyMessage }}</p>
+              <p class="pi-field-error" *ngIf="signupPassword?.touched && signupPassword?.invalid">Password must meet the required policy.</p>
+            </div>
+
+            <div class="pi-field">
+              <label class="pi-label" for="signupConfirmPassword">Confirm password</label>
+              <div class="pi-password-wrap">
+                <input id="signupConfirmPassword" class="pi-input" [type]="showSignupConfirmPassword ? 'text' : 'password'" formControlName="confirmpassword" autocomplete="new-password" placeholder="Confirm your password" />
+                <button type="button" class="pi-password-toggle" (click)="showSignupConfirmPassword = !showSignupConfirmPassword" [attr.aria-label]="showSignupConfirmPassword ? 'Hide password' : 'Show password'">
+                  {{ showSignupConfirmPassword ? 'Hide' : 'Show' }}
+                </button>
+              </div>
+              <p class="pi-field-error" *ngIf="signupConfirmPassword?.touched && signupConfirmPassword?.errors?.['required']">Please confirm your password.</p>
+              <p class="pi-field-error" *ngIf="signupConfirmPassword?.touched && signupConfirmPassword?.errors?.['mismatch']">Passwords do not match.</p>
+            </div>
+
+            <button type="submit" class="pi-btn-primary pi-btn-full" [disabled]="isSignupform.invalid || isLoading || isGoogleLoading">
+              {{ isLoading ? 'Creating account...' : 'Create Account' }}
+            </button>
+          </form>
+
+          <p *ngIf="errorMessage" class="pi-error pi-auth-message" role="alert">{{ errorMessage }}</p>
+          <p *ngIf="successMessage" class="pi-success pi-auth-message" role="status">{{ successMessage }}</p>
+
+          <p class="pi-auth-switch">
+            <span class="pi-auth-switch-primary">
+              <span>{{ isLogin ? 'New here?' : 'Already registered?' }}</span>
+              <a role="button" tabindex="0" class="pi-link pi-link-strong" (click)="toggleform()" (keydown.enter)="toggleform()">
+                {{ isLogin ? 'Create Account' : 'Login' }}
+              </a>
+            </span>
+            <a *ngIf="isLogin" role="button" tabindex="0" class="pi-link pi-auth-forgot" (click)="openForgotPassword()" (keydown.enter)="openForgotPassword()">Forgot Password?</a>
           </p>
         </div>
-
-      </div>
+      </section>
     </div>
   </div>
 </div>

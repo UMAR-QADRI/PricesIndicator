@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, HostListener, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   AuthServ,
   AuthUser,
@@ -10,6 +10,7 @@ import {
   ScraperProduct,
   WishlistItem
 } from '../auth-serv';
+import { ThemeToggle } from '../app/theme-toggle';
 
 interface ScraperResultGroup {
   scraper: ScraperInfo;
@@ -46,7 +47,7 @@ interface DetailSection {
 @Component({
   selector: 'app-user-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, ThemeToggle],
   templateUrl: './userdashboard.html'
 })
 export class UserDashboard implements OnInit, OnDestroy {
@@ -106,6 +107,7 @@ export class UserDashboard implements OnInit, OnDestroy {
   filterDraftTargetBudget: number | null = null;
   wishlistItems: WishlistItem[] = [];
   wishlistOpen = false;
+  viewMode: 'dashboard' | 'wishlist' = 'dashboard';
   wishlistLoading = false;
   wishlistError = '';
   private wishlistBusyKeys = new Set<string>();
@@ -113,7 +115,8 @@ export class UserDashboard implements OnInit, OnDestroy {
 
   constructor(
     private auth: AuthServ,
-    private router: Router
+    private router: Router,
+    private route: ActivatedRoute
   ) {}
 
   ngOnInit(): void {
@@ -151,6 +154,7 @@ export class UserDashboard implements OnInit, OnDestroy {
         }
 
         this.user = user;
+        this.auth.saveUser(user);
         this.loading = false;
         this.loadScrapers();
         this.loadWishlist();
@@ -202,9 +206,13 @@ export class UserDashboard implements OnInit, OnDestroy {
     this.auth.getWishlist().subscribe({
       next: (response) => {
         this.wishlistItems = response.items;
+        this.auth.writeLocalWishlist(
+          response.items.map((item) => this.wishlistLocalEntry(item))
+        );
         this.wishlistLoading = false;
       },
       error: (error) => {
+        this.auth.writeLocalWishlist(this.auth.readLocalWishlist());
         this.wishlistLoading = false;
         this.wishlistError = this.apiErrorMessage(
           error,
@@ -212,6 +220,20 @@ export class UserDashboard implements OnInit, OnDestroy {
         );
       }
     });
+  }
+
+  private wishlistLocalEntry(item: WishlistItem): Record<string, unknown> {
+    return {
+      product_key: item.product_key,
+      item_key: item.item_key,
+      title: item.title,
+      product_url: item.product_url,
+      image: item.image,
+      platform: item.platform,
+      price_text: item.price_text,
+      product_data: item.product_data,
+      created_at: item.created_at
+    };
   }
 
   toggleDraftScraper(scraperId: string, event: Event): void {
@@ -699,6 +721,12 @@ export class UserDashboard implements OnInit, OnDestroy {
     return this.wishlistBusyKeys.has(this.wishlistProductKey(product));
   }
 
+  private syncLocalWishlist(): void {
+    this.auth.writeLocalWishlist(
+      this.wishlistItems.map((item) => this.wishlistLocalEntry(item))
+    );
+  }
+
   toggleWishlist(
     product: ScraperProduct,
     scraperName: string,
@@ -714,47 +742,78 @@ export class UserDashboard implements OnInit, OnDestroy {
       (item) => item.product_key === key
     );
     this.wishlistBusyKeys.add(key);
+    this.wishlistError = '';
 
     if (existing) {
-      this.auth.removeWishlistItem(existing.id).subscribe({
+      const previous = existing;
+      this.wishlistItems = this.wishlistItems.filter(
+        (item) => item.id !== previous.id
+      );
+      this.syncLocalWishlist();
+
+      this.auth.removeWishlistItem(previous.id).subscribe({
         next: () => {
-          this.wishlistItems = this.wishlistItems.filter(
-            (item) => item.id !== existing.id
-          );
           this.wishlistBusyKeys.delete(key);
+          this.syncLocalWishlist();
         },
         error: (error) => {
+          this.wishlistItems = [previous, ...this.wishlistItems].sort(
+            (a, b) => b.id - a.id
+          );
+          this.syncLocalWishlist();
           this.wishlistBusyKeys.delete(key);
           this.wishlistError = this.apiErrorMessage(
             error,
-            'Unable to remove this item from your wishlist.'
+            'Unable to remove this item from your wishlist. Your change was reverted.'
           );
         }
       });
       return;
     }
 
+    const optimisticItem: WishlistItem = {
+      id: -Date.now(),
+      item_key: key,
+      product_key: key,
+      title: this.productTitle(product),
+      product_url: this.productUrl(product) || null,
+      image: this.productImage(product) || null,
+      platform: this.asText(product.platform) || scraperName,
+      price_text: this.productPrice(product) || null,
+      product_data: product,
+      created_at: new Date().toISOString()
+    };
+    this.wishlistItems = [optimisticItem, ...this.wishlistItems];
+    this.syncLocalWishlist();
+
     this.auth
       .addWishlistItem({
         product_key: key,
-        title: this.productTitle(product),
-        product_url: this.productUrl(product) || null,
-        image: this.productImage(product) || null,
-        platform: this.asText(product.platform) || scraperName,
-        price_text: this.productPrice(product) || null,
+        title: optimisticItem.title,
+        product_url: optimisticItem.product_url,
+        image: optimisticItem.image,
+        platform: optimisticItem.platform,
+        price_text: optimisticItem.price_text,
         product_data: product
       })
       .subscribe({
         next: (item) => {
-          this.wishlistItems = [item, ...this.wishlistItems];
+          this.wishlistItems = this.wishlistItems.map((candidate) =>
+            candidate.id === optimisticItem.id ? item : candidate
+          );
           this.wishlistBusyKeys.delete(key);
+          this.syncLocalWishlist();
           this.wishlistError = '';
         },
         error: (error) => {
+          this.wishlistItems = this.wishlistItems.filter(
+            (candidate) => candidate.id !== optimisticItem.id
+          );
+          this.syncLocalWishlist();
           this.wishlistBusyKeys.delete(key);
           this.wishlistError = this.apiErrorMessage(
             error,
-            'Unable to add this item to your wishlist.'
+            'Unable to add this item to your wishlist. Your change was reverted.'
           );
         }
       });
@@ -766,18 +825,24 @@ export class UserDashboard implements OnInit, OnDestroy {
       return;
     }
     this.wishlistBusyKeys.add(item.product_key);
+    const previous = [...this.wishlistItems];
+    this.wishlistItems = this.wishlistItems.filter(
+      (wishlistItem) => wishlistItem.id !== item.id
+    );
+    this.syncLocalWishlist();
+
     this.auth.removeWishlistItem(item.id).subscribe({
       next: () => {
-        this.wishlistItems = this.wishlistItems.filter(
-          (wishlistItem) => wishlistItem.id !== item.id
-        );
         this.wishlistBusyKeys.delete(item.product_key);
+        this.syncLocalWishlist();
       },
       error: (error) => {
+        this.wishlistItems = previous;
+        this.syncLocalWishlist();
         this.wishlistBusyKeys.delete(item.product_key);
         this.wishlistError = this.apiErrorMessage(
           error,
-          'Unable to remove this item from your wishlist.'
+          'Unable to remove this item from your wishlist. Your change was reverted.'
         );
       }
     });
@@ -909,6 +974,158 @@ export class UserDashboard implements OnInit, OnDestroy {
       return '';
     }
     return `${product.currency ?? ''} ${product.price}`.trim();
+  }
+
+  productPreviousPrice(product: ScraperProduct): string {
+    const previous = product.previous_price;
+    if (previous === null || previous === undefined) {
+      return '';
+    }
+    const currency = this.asText(product.currency);
+    const formatted = Number(previous).toLocaleString(undefined, {
+      maximumFractionDigits: 2
+    });
+    return `${currency} ${formatted}`.trim();
+  }
+
+  priceMovement(product: ScraperProduct): string {
+    const change = product.price_change;
+    const percent = product.price_change_percent;
+    if (change === null || change === undefined) {
+      return '';
+    }
+    const value = Number(change);
+    const sign = value < 0 ? '-' : value > 0 ? '+' : '';
+    const currency = this.asText(product.currency);
+    const amount = Math.abs(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const percentText = percent === null || percent === undefined
+      ? ''
+      : ` (${Number(percent) < 0 ? '-' : '+'}${Math.abs(Number(percent)).toFixed(2)}%)`;
+    return `${sign}${currency} ${amount}${percentText}`.trim();
+  }
+
+  priceMovementClass(product: ScraperProduct): string {
+    const change = product.price_change;
+    if (change === null || change === undefined || Number(change) === 0) {
+      return 'pi-muted';
+    }
+    return Number(change) < 0 ? 'pi-price-down' : 'pi-price-up';
+  }
+
+  priceHistoryState(product: ScraperProduct | null): 'loading' | 'error' | 'empty' | 'ready' {
+    if (this.searching) {
+      return 'loading';
+    }
+    if (this.searchError) {
+      return 'error';
+    }
+    if (!product) {
+      return 'empty';
+    }
+    return this.priceHistoryObservations(product).length >= 2 ? 'ready' : 'empty';
+  }
+
+  private priceHistoryObservations(product: ScraperProduct): Array<{ value: number; label: string; sortKey: number }> {
+    const currency = this.asText(product.currency).toUpperCase();
+    const history = Array.isArray(product.price_history) ? [...product.price_history] : [];
+    history.sort((left, right) => {
+      const leftTime = Date.parse(left.recorded_at ?? '') || 0;
+      const rightTime = Date.parse(right.recorded_at ?? '') || 0;
+      return leftTime - rightTime;
+    });
+
+    const observations: Array<{ value: number; label: string; sortKey: number }> = [];
+    const seen = new Set<string>();
+    const push = (value: number | null, label: string, sortKey: number) => {
+      if (value === null || !Number.isFinite(value) || value <= 0) {
+        return;
+      }
+      const key = `${value}|${label}|${sortKey}`;
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      observations.push({ value, label, sortKey });
+    };
+
+    history.forEach((entry, index) => {
+      const entryCurrency = this.asText(entry.currency).toUpperCase();
+      if (currency && entryCurrency && entryCurrency !== currency) {
+        return;
+      }
+      const recordedAt = this.asText(entry.recorded_at);
+      const sortKey = recordedAt ? Date.parse(recordedAt) || index + 1 : index + 1;
+      const label = recordedAt ? new Date(recordedAt).toLocaleDateString() : `Update ${index + 1}`;
+
+      if (index === 0) {
+        const oldValue = this.numericValue(entry.old_price);
+        if (oldValue !== null && oldValue > 0) {
+          push(oldValue, 'Previous price', 0);
+        }
+      }
+
+      push(this.numericValue(entry.new_price), label, sortKey);
+    });
+
+    const current = this.numericValue(product.price ?? product['current_price']);
+    const previous = this.numericValue(product.previous_price);
+    const currentLabelSource = this.asText(product['last_fetched_at'] ?? product['updated_at'] ?? product['price_timestamp']);
+    const currentLabel = currentLabelSource ? new Date(currentLabelSource).toLocaleDateString() : 'Current price';
+    const currentSort = currentLabelSource ? Date.parse(currentLabelSource) || 1_000_000_000 : 1_000_000_000;
+
+    if (observations.length === 0) {
+      if (previous !== null && previous > 0 && current !== null && current > 0) {
+        push(previous, 'Previous price', 0);
+        push(current, currentLabel, currentSort);
+      }
+    } else {
+      const last = observations[observations.length - 1];
+      if (current !== null && current > 0 && last?.value !== current) {
+        push(current, currentLabel, Math.max(currentSort, last.sortKey + 1));
+      } else if (current !== null && current > 0 && observations.length === 1 && previous !== null && previous > 0 && previous !== current) {
+        observations.unshift({ value: previous, label: 'Previous price', sortKey: 0 });
+      }
+    }
+
+    const deduped: Array<{ value: number; label: string; sortKey: number }> = [];
+    for (const item of observations) {
+      const prev = deduped[deduped.length - 1];
+      if (prev && prev.value === item.value && prev.label === item.label) {
+        continue;
+      }
+      deduped.push(item);
+    }
+
+    const distinctValues = new Set(deduped.map((item) => item.value));
+    if (deduped.length < 2 || distinctValues.size < 2) {
+      return [];
+    }
+
+    return deduped.sort((left, right) => left.sortKey - right.sortKey);
+  }
+
+  priceHistoryPoints(product: ScraperProduct): Array<{ x: number; y: number; label: string; value: number }> {
+    const values = this.priceHistoryObservations(product);
+    if (values.length === 0) {
+      return [];
+    }
+    const min = Math.min(...values.map((entry) => entry.value));
+    const max = Math.max(...values.map((entry) => entry.value));
+    const range = max - min || 1;
+    const width = 520;
+    const height = 170;
+    return values.map((entry, position) => ({
+      x: values.length === 1 ? width / 2 : (position / (values.length - 1)) * width,
+      y: height - 20 - ((entry.value - min) / range) * (height - 40),
+      label: entry.label,
+      value: entry.value
+    }));
+  }
+
+  priceHistoryPolyline(product: ScraperProduct): string {
+    return this.priceHistoryPoints(product)
+      .map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`)
+      .join(' ');
   }
 
   productOriginalPrice(product: ScraperProduct): string {
@@ -1214,6 +1431,10 @@ export class UserDashboard implements OnInit, OnDestroy {
 
   productDescription(product: ScraperProduct): string {
     return this.asText(product['description']);
+  }
+
+  productDescriptionText(product: ScraperProduct): string {
+    return this.productDescription(product) || 'Description unavailable';
   }
 
   productAttributes(product: ScraperProduct): DetailEntry[] {

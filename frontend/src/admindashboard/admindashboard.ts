@@ -20,6 +20,7 @@ import {
   AuthUser,
   ScraperInfo
 } from '../auth-serv';
+import { ThemeToggle } from '../app/theme-toggle';
 
 type AdminView = 'overview' | 'scrapers' | 'users' | 'analytics';
 
@@ -43,7 +44,7 @@ interface ActivityPoint {
 @Component({
   selector: 'app-admin-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, ThemeToggle],
   templateUrl: './admindashboard.html'
 })
 export class AdminDashboard implements OnInit {
@@ -63,17 +64,11 @@ export class AdminDashboard implements OnInit {
   analyticsDays = 30;
   readonly analyticsRangeOptions = [7, 30, 90];
   private readonly usageColors = [
-    '#fbbf24',
-    '#f59e0b',
-    '#d97706',
-    '#fcd34d',
-    '#60a5fa',
-    '#34d399',
-    '#a78bfa',
-    '#f472b6',
-    '#22d3ee',
-    '#fb923c',
-    '#94a3b8'
+    'var(--pi-chart-1)',
+    'var(--pi-chart-2)',
+    'var(--pi-chart-3)',
+    'var(--pi-chart-4)',
+    'var(--pi-chart-5)'
   ];
 
   users: AdminUser[] = [];

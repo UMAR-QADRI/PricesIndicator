@@ -95,7 +95,7 @@ async def test_actual_postgres_persistence_duplicate_and_price_history():
             assert row.last_fetched_at is not None
             assert row.created_at is not None
             assert reviews == 1
-            assert history == 1
+            assert history == 0
 
             review_row = await session.execute(
                 select(ProductReview.images)
@@ -112,7 +112,7 @@ async def test_actual_postgres_persistence_duplicate_and_price_history():
         async with AsyncSessionLocal() as session:
             rows, _, history = await _counts(session, identity_key)
             assert rows is not None
-            assert history == 1
+            assert history == 0
 
         changed = _normalized_product(token, "420")
         assert changed["identity_key"] == identity_key
@@ -122,7 +122,7 @@ async def test_actual_postgres_persistence_duplicate_and_price_history():
         async with AsyncSessionLocal() as session:
             row, _, history = await _counts(session, identity_key)
             assert float(row.current_price) == 420.0
-            assert history == 2
+            assert history == 1
 
             users_after = await session.execute(
                 select(func.count()).select_from(Product.__table__.metadata.tables["users"])

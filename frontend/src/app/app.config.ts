@@ -1,8 +1,13 @@
-import { ApplicationConfig, provideBrowserGlobalErrorListeners, provideZoneChangeDetection } from '@angular/core';
+﻿import { APP_INITIALIZER, ApplicationConfig, provideBrowserGlobalErrorListeners, provideZoneChangeDetection } from '@angular/core';
 import { provideRouter } from '@angular/router';
 
 import { routes } from './app.routes';
-import { HttpClient, provideHttpClient } from '@angular/common/http';
+import { provideHttpClient } from '@angular/common/http';
+import { ThemeService } from './theme.service';
+
+export function initializeTheme(themeService: ThemeService): () => void {
+  return () => themeService.init();
+}
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -10,6 +15,11 @@ export const appConfig: ApplicationConfig = {
     provideZoneChangeDetection({ eventCoalescing: true }),
     provideHttpClient(),
     provideRouter(routes),
-    
+    {
+      provide: APP_INITIALIZER,
+      multi: true,
+      useFactory: initializeTheme,
+      deps: [ThemeService],
+    },
   ]
 };

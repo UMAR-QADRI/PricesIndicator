@@ -272,6 +272,7 @@ class Product(Base):
     attributes: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
 
     current_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    previous_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     original_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     discount_percentage: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(10), nullable=True)
@@ -344,16 +345,23 @@ class ProductPriceHistory(Base):
 
     __table_args__ = (
         Index("ix_product_price_history_product_observed", "product_id", "observed_at"),
+        Index("ix_product_price_history_recorded_at", "recorded_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     product_id: Mapped[int] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"), nullable=False
     )
+    old_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    new_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     current_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     original_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    scraper_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
 

@@ -57,11 +57,22 @@ export class ForgotPassword implements OnDestroy {
       ]
     });
 
+    const passwordPattern = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S{8,72}$/;
+
     this.passwordForm = this.fb.group({
-      password: ['', [Validators.required, Validators.minLength(8)]],
+      password: [
+        '',
+        [
+          Validators.required,
+          Validators.pattern(passwordPattern)
+        ]
+      ],
       confirmpassword: [
         '',
-        [Validators.required, Validators.minLength(8)]
+        [
+          Validators.required,
+          Validators.pattern(passwordPattern)
+        ]
       ]
     });
 
@@ -148,9 +159,9 @@ export class ForgotPassword implements OnDestroy {
     this.errorMessage = '';
     this.successMessage = '';
 
-    const otp = this.otpForm.getRawValue().otp;
+    const otp = String(this.otpForm.getRawValue().otp ?? '').trim();
 
-    if (typeof otp !== 'string') {
+    if (!otp) {
       this.isLoading = false;
       this.errorMessage = 'Please enter your reset code.';
       return;

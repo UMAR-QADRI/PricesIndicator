@@ -18,6 +18,13 @@ export const routes: Routes = [
     canActivate: [authGuard]
   },
   {
+    path: 'wishlist',
+    component: UserDashboard,
+    title: 'Wishlist',
+    canActivate: [authGuard],
+    data: { view: 'wishlist' }
+  },
+  {
     path: 'admin',
     component: AdminDashboard,
     title:'AdminDashboard',

@@ -80,9 +80,9 @@ export class Otp implements OnDestroy {
     this.errorMessage = '';
     this.successMessage = '';
 
-    const otp = this.otpForm.getRawValue().otp;
+    const otp = String(this.otpForm.getRawValue().otp ?? '').trim();
 
-    if (typeof otp !== 'string') {
+    if (!otp) {
       this.isLoading = false;
       this.errorMessage = 'Please enter your verification code.';
       return;
