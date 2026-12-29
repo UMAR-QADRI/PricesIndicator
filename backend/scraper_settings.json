@@ -1,16 +1,16 @@
 {
   "cache_days": {
-    "alfatah": 1,
-    "chasevalue": 1,
-    "daraz": 1,
-    "dwatson": 1,
-    "mega": 1,
-    "metro": 1,
-    "naheed": 1,
-    "priceoye": 1,
-    "shopive": 1,
-    "shopon": 1,
-    "telex": 1
+    "alfatah": 5,
+    "chasevalue": 5,
+    "daraz": 5,
+    "dwatson": 5,
+    "mega": 5,
+    "metro": 5,
+    "naheed": 5,
+    "priceoye": 5,
+    "shopive": 5,
+    "shopon": 5,
+    "telex": 5
   },
   "enabled": {
     "alfatah": true,
@@ -24,5 +24,18 @@
     "shopive": true,
     "shopon": true,
     "telex": true
+  },
+  "product_limits": {
+    "alfatah": 10,
+    "chasevalue": 10,
+    "daraz": 10,
+    "dwatson": 10,
+    "mega": 10,
+    "metro": 10,
+    "naheed": 10,
+    "priceoye": 10,
+    "shopive": 10,
+    "shopon": 10,
+    "telex": 10
   }
 }

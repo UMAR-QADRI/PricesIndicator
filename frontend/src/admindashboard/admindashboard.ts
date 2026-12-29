@@ -1,3 +1,4 @@
+import { fullName, deliveryEmail } from '../input-rules';
 
 import { CommonModule } from '@angular/common';
 import { Component, OnInit } from '@angular/core';
@@ -48,6 +49,9 @@ interface ActivityPoint {
   templateUrl: './admindashboard.html'
 })
 export class AdminDashboard implements OnInit {
+  readonly maxProductLimit = 100;
+  productLimitDraft: Record<string, number | null> = {};
+  limitSaveId: string | null = null;
   readonly maxCacheDays = 3650;
   activeView: AdminView = 'overview';
   user: AuthUser | null = null;
@@ -114,8 +118,8 @@ export class AdminDashboard implements OnInit {
     private router: Router
   ) {
     this.editForm = this.fb.group({
-      name: ['', [Validators.required, Validators.maxLength(100)]],
-      email: ['', [Validators.required, Validators.email]]
+      name: ['', [Validators.required, fullName]],
+      email: ['', [Validators.required, deliveryEmail]]
     });
   }
 
@@ -266,6 +270,9 @@ export class AdminDashboard implements OnInit {
     this.auth.getScrapers().subscribe({
       next: (response) => {
         this.scrapers = response.scrapers;
+        this.productLimitDraft = Object.fromEntries(
+          response.scrapers.map(scraper => [scraper.id, scraper.product_limit ?? 10])
+        );
         this.cacheDaysDraft = Object.fromEntries(
           response.scrapers.map((scraper) => [
             scraper.id,
@@ -313,6 +320,31 @@ export class AdminDashboard implements OnInit {
           error,
           'Unable to update this scraper.'
         );
+      }
+    });
+  }
+
+  saveProductLimit(scraper: ScraperInfo): void {
+    if (this.limitSaveId !== null) return;
+    const value = this.productLimitDraft[scraper.id];
+    this.scraperMessage = '';
+    this.scraperActionError = '';
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > this.maxProductLimit) {
+      this.scraperActionError = 'Enter a whole number from 1 to 100.';
+      return;
+    }
+    this.limitSaveId = scraper.id;
+    this.auth.updateScraperSettings(scraper.id, { product_limit: value }).subscribe({
+      next: updated => {
+        this.limitSaveId = null;
+        this.scrapers = this.scrapers.map(item => item.id === updated.id
+          ? { ...item, product_limit: updated.product_limit } : item);
+        this.productLimitDraft[updated.id] = updated.product_limit ?? value;
+        this.scraperMessage = `${updated.name} product limit saved as ${updated.product_limit ?? value}.`;
+      },
+      error: error => {
+        this.limitSaveId = null;
+        this.scraperActionError = this.apiErrorMessage(error, 'Unable to save the product limit.');
       }
     });
   }

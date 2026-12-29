@@ -74,6 +74,7 @@ export class UserDashboard implements OnInit, OnDestroy {
   ];
   lastKeyword = '';
   lastCategoryLabel = '';
+  readonly missingLogos = new Set<string>();
   searchedMarketplaces: ScraperMarketplace[] = [];
   searching = false;
   hasSearched = false;
@@ -571,6 +572,11 @@ export class UserDashboard implements OnInit, OnDestroy {
   }
 
   applyFilters(): void {
+    const prices = [this.filterDraftMinPrice, this.filterDraftMaxPrice, this.filterDraftTargetBudget];
+    if (prices.some(value => value !== null && (!Number.isFinite(value) || value < 0))) {
+      this.filtersError = 'Prices and budget must be zero or greater.';
+      return;
+    }
     const minPrice = this.nonNegativeNumber(this.filterDraftMinPrice);
     const maxPrice = this.nonNegativeNumber(this.filterDraftMaxPrice);
     const targetBudget = this.nonNegativeNumber(

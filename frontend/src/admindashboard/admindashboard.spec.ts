@@ -69,6 +69,24 @@ describe('AdminDashboard', () => {
     fixture.detectChanges();
   });
 
+  it('validates and saves one product limit', () => {
+    const row = { id: 'daraz', name: 'Daraz', enabled: true, available: true, cache_days: 5 };
+    const update = jasmine.createSpy().and.returnValue(of({ ...row, product_limit: 24 }));
+    Object.assign(authStub, { updateScraperSettings: update });
+    component.scrapers = [row];
+    for (const value of [null, 0, -1, 101, 1.5, NaN]) {
+      component.productLimitDraft[row.id] = value;
+      component.saveProductLimit(row);
+      expect(component.scraperActionError).toContain('whole number');
+    }
+    expect(update).not.toHaveBeenCalled();
+    component.productLimitDraft[row.id] = 24;
+    component.saveProductLimit(row);
+    expect(update).toHaveBeenCalledOnceWith('daraz', { product_limit: 24 });
+    expect(component.scraperMessage).toContain('24');
+    expect(component.scrapers[0].product_limit).toBe(24);
+  });
+
   it('should create', () => {
     expect(component).toBeTruthy();
   });

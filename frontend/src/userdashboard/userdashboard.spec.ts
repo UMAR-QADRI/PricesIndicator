@@ -102,7 +102,7 @@ describe('UserDashboard', () => {
 
     expect(component.resultGroups.length).toBe(1);
     expect(component.emptyScrapers.map((scraper) => scraper.id)).toEqual(['priceoye']);
-    expect(fixture.nativeElement.textContent).toContain(
+    expect(fixture.nativeElement.textContent).not.toContain(
       'The scraper completed successfully, but no relevant products were found for this keyword.'
     );
     expect(fixture.nativeElement.textContent).toContain("Lay's Classic Chips");
@@ -160,7 +160,8 @@ describe('UserDashboard', () => {
     );
     fixture.detectChanges();
 
-    expect(component.priceHistoryPoints(component.selectedProduct!).length).toBe(2);
+    expect(component.priceHistoryPoints(component.selectedProduct!).map(point => point.value))
+      .toEqual([150, 120, 100]);
     expect(fixture.nativeElement.textContent).toContain('Price history');
     expect(fixture.nativeElement.querySelector('svg[aria-label="Product price history"]')).toBeTruthy();
   });
@@ -258,6 +259,13 @@ describe('UserDashboard', () => {
     expect(component.filtersOpen).toBeFalse();
     expect(component.category).toBe('mobiles');
     expect(component.filterMaxPrice).toBe(80000);
+  });
+
+  it('rejects negative price filters before applying them', () => {
+    component.filterDraftMinPrice = -1;
+    component.applyFilters();
+    expect(component.filtersError).toContain('zero or greater');
+    expect(component.filterMinPrice).toBeNull();
   });
 
   it('validates draft marketplace and price ranges', () => {
@@ -360,6 +368,24 @@ describe('UserDashboard', () => {
     );
     expect(titles[0]).toBe('Mid Chips');
     expect(titles).toContain('Unknown Price Chips');
+  });
+
+  it('identifies stores with accessible logos and lists only empty names', () => {
+    searchResponse.durations = { daraz: 2.5 };
+    searchResponse.statuses.priceoye = 'empty';
+    component.keyword = 'Lays';
+    component.search();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const logo = host.querySelector('img[alt="Daraz"]') as HTMLImageElement;
+    expect(logo.src).toContain('/marketplaces/daraz.png');
+    expect(logo.parentElement?.textContent).toContain('success');
+    expect(logo.parentElement?.textContent).toContain('2.5s');
+    const heading = Array.from(host.querySelectorAll('h2')).find(h => h.textContent?.includes('No matching data'));
+    expect(heading?.nextElementSibling?.textContent?.trim()).toBe('PriceOye');
+    logo.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(host.textContent).toContain('Daraz');
   });
 
   it('shows no results message when every scraper is empty', () => {

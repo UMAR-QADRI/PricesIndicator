@@ -136,7 +136,7 @@ async def upsert_products(
             continue
 
         result = await session.execute(
-            select(Product).where(Product.identity_key == identity_key)
+            select(Product).where(Product.identity_key == identity_key).with_for_update()
         )
         product = result.scalar_one_or_none()
 
@@ -251,6 +251,44 @@ async def save_normalized_products(
     saved: list[str] = []
     failed: list[dict[str, Any]] = []
 
+    # Bound transactions and acquire row locks in stable order across searches.
+    # Repeated observations retain the original per-item ordering.
+    if len(products) > 1:
+        for start in range(0, len(products), 25):
+            chunk = products[start:start + 25]
+            keys = [item.get("identity_key") for item in chunk]
+            if (len(chunk) > 1 and all(keys) and len(set(keys)) == len(keys)
+                    and all(item.get("product_name") for item in chunk)):
+                try:
+                    async with AsyncSessionLocal() as session:
+                        ordered = sorted(chunk, key=lambda row: row["identity_key"])
+                        await upsert_products(session, ordered)
+                except Exception:
+                    logger.exception("Batch write failed, isolating individual rows")
+                else:
+                    # Never replay a committed batch on a verification failure.
+                    try:
+                        async with AsyncSessionLocal() as session:
+                            result = await session.execute(
+                                select(Product.identity_key).where(Product.identity_key.in_(keys))
+                            )
+                            verified = set(result.scalars().all())
+                    except Exception:
+                        logger.exception("Batch verification failed")
+                        verified = set()
+                    for row, key in zip(chunk, keys):
+                        if key in verified:
+                            saved.append(key)
+                        else:
+                            failed.append({"title": row["product_name"], "identity_key": key,
+                                           "error": "Committed product could not be verified."})
+                    continue
+            for row in chunk:
+                outcome = await save_normalized_products([row])
+                saved.extend(outcome["identities"])
+                failed.extend(outcome["failed"])
+        return {"saved": len(saved), "verified": len(saved), "failed": failed, "identities": saved}
+
     for item in products:
         identity_key = item.get("identity_key")
         title = item.get("product_name") or item.get("title") or "Untitled product"
@@ -275,13 +313,13 @@ async def save_normalized_products(
                 raise RuntimeError("Committed product could not be verified.")
 
             saved.append(identity_key)
-        except Exception as exc:
+        except Exception:
             logger.exception("Unable to persist product %s", title)
             failed.append(
                 {
                     "title": title,
                     "identity_key": identity_key,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": "Product storage or verification failed.",
                 }
             )
 

@@ -5,8 +5,8 @@
   --pi-surface: #FAFBF8;
   --pi-surface-alt: #F0F3EC;
   --pi-input: #FFFFFF;
-  --pi-text: #2C3E35;
-  --pi-muted: #64756B;
+  --pi-text: #24352C;
+  --pi-muted: #4F6056;
   --pi-border: #DCE2D7;
   --pi-primary: #3A5245;
   --pi-primary-text: #FFFFFF;
@@ -15,6 +15,9 @@
   --pi-danger: #B45454;
   --pi-danger-soft: rgba(180, 84, 84, 0.10);
   --pi-success: #3E8B63;
+  --pi-success-text: #2E704D;
+  --pi-danger-text: #9E4242;
+  --pi-info-text: #2B5F7A;
   --pi-shadow: 0 8px 24px rgba(45, 62, 53, 0.08);
   --pi-shadow-soft: 0 2px 8px rgba(45, 62, 53, 0.06);
   --pi-radius: 14px;
@@ -294,7 +297,7 @@ html[data-theme='light'] .hover\:bg-\[\#e3c76a\]:hover,
 html[data-theme='light'] .hover\:bg-\[\#D4AF37\]:hover { background-color: #2f453a !important; }
 html[data-theme='light'] .hover\:text-\[\#e3c76a\]:hover,
 html[data-theme='light'] .hover\:text-white:hover { color: var(--pi-primary) !important; }
-html[data-theme='light'] .placeholder\:text-slate-500::placeholder { color: #8A968F !important; }
+html[data-theme='light'] .placeholder\:text-slate-500::placeholder { color: var(--pi-muted) !important; }
 html[data-theme='light'] .shadow-2xl,
 html[data-theme='light'] .shadow-xl,
 html[data-theme='light'] .shadow-lg { box-shadow: var(--pi-shadow-soft) !important; }
@@ -468,6 +471,21 @@ html[data-theme='light'] .border-amber-500\/30 { border-color: var(--pi-border) 
 html[data-theme='light'] .bg-\[\#D4AF37\]\/10,
 html[data-theme='light'] .bg-amber-400\/10,
 html[data-theme='light'] .bg-amber-500\/10 { background-color: var(--pi-accent-soft) !important; }
+html[data-theme='light'] .pi-app-shell .text-emerald-200,
+html[data-theme='light'] .pi-app-shell .text-emerald-300,
+html[data-theme='light'] .pi-secondary-auth .text-emerald-300,
+html[data-theme='light'] .pi-success,
+html[data-theme='light'] .pi-price-down { color: var(--pi-success-text) !important; }
+html[data-theme='light'] .pi-app-shell .text-rose-200,
+html[data-theme='light'] .pi-app-shell .text-rose-300,
+html[data-theme='light'] .pi-app-shell .hover\:text-rose-300:hover,
+html[data-theme='light'] .pi-secondary-auth .text-red-300,
+html[data-theme='light'] .pi-error,
+html[data-theme='light'] .pi-field-error,
+html[data-theme='light'] .pi-history-error,
+html[data-theme='light'] .pi-price-up { color: var(--pi-danger-text) !important; }
+html[data-theme='light'] .pi-app-shell .text-blue-200,
+html[data-theme='light'] .pi-app-shell .text-blue-300 { color: var(--pi-info-text) !important; }
 
 html[data-theme='dark'] .bg-\[\#071426\],
 html[data-theme='dark'] .bg-\[\#0b1a2f\],

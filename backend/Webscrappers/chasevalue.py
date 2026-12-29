@@ -591,11 +591,13 @@ async def scrape_search_pages(keyword, limit):
     html1, items1 = await fetch_search_items(keyword, 1, allow_render=True)
     if not items1:
         return []
+    absorb(items1)
+    if len(strict) >= limit:
+        return list(strict.values())[:limit]
     expected = None
     if html1:
         m = re.search(r"(\d+)\s+results?\s+found", BeautifulSoup(html1, "html.parser").get_text(" ", strip=True), re.I)
         expected = int(m.group(1)) if m else None
-    absorb(items1)
 
     per_page = max(len(items1), 1)
     total_pages = min(MAX_SEARCH_PAGES, math.ceil(expected / per_page)) if expected else MAX_SEARCH_PAGES

@@ -1,3 +1,4 @@
+import { fullName, deliveryEmail, bcryptLength } from '../input-rules';
 
 import {
   AfterViewInit,
@@ -88,9 +89,9 @@ export class Auth implements AfterViewInit {
     });
 
     this.isSignupform = this.fb.group({
-      name: ['', [Validators.required, Validators.maxLength(100)]],
-      email: ['', [Validators.required, Validators.email]],
-      password: ['', [Validators.required, Validators.pattern(passwordPattern)]],
+      name: ['', [Validators.required, fullName]],
+      email: ['', [Validators.required, deliveryEmail]],
+      password: ['', [Validators.required, Validators.pattern(passwordPattern), bcryptLength]],
       confirmpassword: ['', [Validators.required]],
     });
   }

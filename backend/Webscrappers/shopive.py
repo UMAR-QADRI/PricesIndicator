@@ -865,6 +865,8 @@ async def scrape_search_pages(keyword, limit):
     if not items1:
         return []
     absorb(items1)
+    if len(strict) >= limit:
+        return list(strict.values())[:limit]
 
     expected = total_results(html1)
     per_page = max(len(items1), 1)

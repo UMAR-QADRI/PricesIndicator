@@ -1,3 +1,4 @@
+import { deliveryEmail, bcryptLength } from '../input-rules';
 import { CommonModule } from '@angular/common';
 import { Component, OnDestroy } from '@angular/core';
 import {
@@ -44,7 +45,7 @@ export class ForgotPassword implements OnDestroy {
     private router: Router
   ) {
     this.emailForm = this.fb.group({
-      email: ['', [Validators.required, Validators.email]]
+      email: ['', [Validators.required, deliveryEmail]]
     });
 
     this.otpForm = this.fb.group({
@@ -64,14 +65,14 @@ export class ForgotPassword implements OnDestroy {
         '',
         [
           Validators.required,
-          Validators.pattern(passwordPattern)
+          Validators.pattern(passwordPattern), bcryptLength
         ]
       ],
       confirmpassword: [
         '',
         [
           Validators.required,
-          Validators.pattern(passwordPattern)
+          Validators.pattern(passwordPattern), bcryptLength
         ]
       ]
     });

@@ -72,6 +72,7 @@ export interface AdminUserUpdate {
 }
 
 export interface ScraperInfo {
+  product_limit?: number;
   id: string;
   name: string;
   enabled: boolean;
@@ -501,7 +502,7 @@ export class AuthServ {
 
   updateScraperSettings(
     scraperId: string,
-    data: { enabled?: boolean; cache_days?: number }
+    data: { enabled?: boolean; cache_days?: number; product_limit?: number }
   ): Observable<ScraperInfo> {
     return this.http.patch<ScraperInfo>(
       `${this.apiUrl}/api/admin/scrapers/${scraperId}`,

@@ -26,7 +26,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from jose import JWTError, jwt
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StrictBool
+from input_rules import DeliveryEmail, FullName, NonBlank, RecordId
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +74,8 @@ from scraper_registry import (
     DEFAULT_LIMIT,
     MAX_CACHE_DAYS,
     MAX_LIMIT,
+    MAX_PRODUCT_LIMIT,
+    effective_limit,
     close_scraper_runtimes,
     get_scrapers,
     initialize_registry,
@@ -301,14 +304,14 @@ def validate_password_strength(password: str) -> str:
 
 def normalize_otp_code(value: str) -> str:
     otp = (value or "").strip()
-    if not otp.isdigit() or len(otp) != OTP_LENGTH:
+    if not otp.isdigit() or len(otp) != 6:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 6-digit verification code.")
     return otp
 
 
 class SignupRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    email: EmailStr
+    name: FullName
+    email: DeliveryEmail
     password: str = Field(min_length=8, max_length=72)
 
 
@@ -318,20 +321,20 @@ class LoginRequest(BaseModel):
 
 
 class VerifyOTPRequest(BaseModel):
-    challenge_id: str = Field(min_length=1, max_length=128)
-    otp: str = Field(min_length=6, max_length=6)
+    challenge_id: NonBlank = Field(max_length=128)
+    otp: str = Field(pattern=r"^[0-9]{6}$")
 
 
 class ResendOTPRequest(BaseModel):
-    challenge_id: str = Field(min_length=1, max_length=128)
+    challenge_id: NonBlank = Field(max_length=128)
 
 
 class ForgotPasswordRequest(BaseModel):
-    email: EmailStr
+    email: DeliveryEmail
 
 
 class ResetPasswordRequest(BaseModel):
-    reset_token: str = Field(min_length=1, max_length=256)
+    reset_token: NonBlank = Field(max_length=256)
     password: str = Field(min_length=8, max_length=72)
 
 
@@ -340,26 +343,27 @@ class GoogleLoginRequest(BaseModel):
 
 
 class AdminUserUpdateRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    email: EmailStr | None = None
+    name: FullName | None = None
+    email: DeliveryEmail | None = None
     role: Literal["user", "admin"] | None = None
 
 
 class ScraperSearchRequest(BaseModel):
     keyword: str = Field(min_length=1, max_length=120)
-    scrapers: list[str] = Field(min_length=1, max_length=20)
+    scrapers: list[NonBlank] = Field(min_length=1, max_length=20)
     category: str = Field(default="auto", max_length=80)
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
 
 
 class ScraperStatusRequest(BaseModel):
-    enabled: bool | None = None
-    cache_days: int | None = Field(default=None, ge=1, le=MAX_CACHE_DAYS)
+    product_limit: int | None = Field(default=None, strict=True, ge=1, le=MAX_PRODUCT_LIMIT)
+    enabled: StrictBool | None = None
+    cache_days: int | None = Field(default=None, strict=True, ge=1, le=MAX_CACHE_DAYS)
 
 
 class WishlistCreateRequest(BaseModel):
-    product_key: str = Field(min_length=1, max_length=2048)
-    title: str = Field(min_length=1, max_length=2000)
+    product_key: NonBlank = Field(max_length=2048)
+    title: NonBlank = Field(max_length=2000)
     product_url: str | None = Field(default=None, max_length=4096)
     image: str | None = Field(default=None, max_length=4096)
     platform: str | None = Field(default=None, max_length=150)
@@ -403,6 +407,7 @@ def role_for_email(email: str) -> str:
 
 
 def hash_password(password: str) -> str:
+    validate_password_strength(password)
     # bcrypt only accepts up to 72 bytes.
     password_bytes = password.encode("utf-8")
 
@@ -563,7 +568,7 @@ async def would_remove_last_active_admin(
 
 async def get_user_or_404(
     db: AsyncSession,
-    user_id: int,
+    user_id: RecordId,
 ) -> User:
     result = await db.execute(
         select(User).where(User.id == user_id)
@@ -1616,11 +1621,7 @@ async def google_login(
             GOOGLE_CLIENT_ID,
         )
     except Exception as exc:
-        import traceback
-
-        print(f"Google ID token verification failed: {type(exc).__name__}")
-        print(f"Error details: {exc}")
-        traceback.print_exc()
+        logger.warning("Google verification failed (%s)", type(exc).__name__)
 
         raise HTTPException(
             status_code=401,
@@ -1797,7 +1798,7 @@ async def list_admin_users(
 
 @app.get("/admin/users/{user_id}")
 async def get_admin_user_detail(
-    user_id: int,
+    user_id: RecordId,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -1807,7 +1808,7 @@ async def get_admin_user_detail(
 
 @app.get("/admin/users/{user_id}/logins")
 async def list_user_logins(
-    user_id: int,
+    user_id: RecordId,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     page: Annotated[int, Query(ge=1)] = 1,
@@ -1848,7 +1849,7 @@ async def list_user_logins(
 
 @app.patch("/admin/users/{user_id}")
 async def update_admin_user(
-    user_id: int,
+    user_id: RecordId,
     data: AdminUserUpdateRequest,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1952,7 +1953,7 @@ async def update_admin_user(
 
 @app.post("/admin/users/{user_id}/block")
 async def block_admin_user(
-    user_id: int,
+    user_id: RecordId,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -1980,7 +1981,7 @@ async def block_admin_user(
 
 @app.post("/admin/users/{user_id}/unblock")
 async def unblock_admin_user(
-    user_id: int,
+    user_id: RecordId,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -1996,7 +1997,7 @@ async def unblock_admin_user(
 
 @app.delete("/admin/users/{user_id}")
 async def delete_admin_user(
-    user_id: int,
+    user_id: RecordId,
     admin: Annotated[User, Depends(get_admin_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -2123,7 +2124,7 @@ async def add_wishlist_item(
 
 @app.delete("/api/wishlist/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_wishlist_item(
-    item_id: int,
+    item_id: RecordId,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -2173,6 +2174,10 @@ async def search_scraper_products(
     category, category_source = resolve_category(keyword, data.category)
     scraper_catalog = get_scrapers()
     scraper_names = {scraper["id"]: scraper["name"] for scraper in scraper_catalog}
+    product_limits = {
+        scraper["id"]: effective_limit(scraper.get("product_limit", DEFAULT_LIMIT), limit)
+        for scraper in scraper_catalog
+    }
     scraper_cache_days = {
         scraper["id"]: int(scraper.get("cache_days", 15))
         for scraper in scraper_catalog
@@ -2233,7 +2238,7 @@ async def search_scraper_products(
 
     try:
         database_results = await search_relevant_products(
-            db, keyword, applicable_ids, limit
+            db, keyword, applicable_ids, max(product_limits[s] for s in applicable_ids)
         )
     except Exception:
         logger.exception("PostgreSQL search failed; continuing with scrapers")
@@ -2358,14 +2363,14 @@ async def search_scraper_products(
                 if persistence["failed"] == []
                 else "partial" if persistence["saved"] else "failed"
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("Unable to save scraped products to PostgreSQL")
             persistence = {
                 "status": "failed",
                 "saved": 0,
                 "verified": 0,
                 "failed": [
-                    {"title": None, "identity_key": None, "error": str(exc)}
+                    {"title": None, "identity_key": None, "error": "Product storage failed."}
                 ],
             }
 
@@ -2423,7 +2428,7 @@ async def search_scraper_products(
         logger.exception("Unable to update search analytics")
 
     results = {
-        scraper_id: list(database_results.get(scraper_id, []))
+        scraper_id: list(database_results.get(scraper_id, []))[:product_limits[scraper_id]]
         for scraper_id in applicable_ids
     }
     for scraper_id, products in validated_results.items():
@@ -2438,7 +2443,7 @@ async def search_scraper_products(
             if key:
                 seen_urls.add(key)
             unique.append(product)
-        results[scraper_id] = unique[:limit]
+        results[scraper_id] = unique[:product_limits[scraper_id]]
 
     errors = dict(scraper_payload.get("errors", {}))
     final_statuses: dict[str, str] = {}
@@ -2506,10 +2511,10 @@ async def update_scraper_status(
     data: ScraperStatusRequest,
     admin: Annotated[User, Depends(get_admin_user)],
 ):
-    if data.enabled is None and data.cache_days is None:
+    if data.enabled is None and data.cache_days is None and data.product_limit is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Provide enabled or cache_days to update.",
+            detail="Provide enabled, cache_days or product_limit to update.",
         )
 
     try:
@@ -2517,6 +2522,7 @@ async def update_scraper_status(
             scraper_id,
             enabled=data.enabled,
             cache_days=data.cache_days,
+            product_limit=data.product_limit,
         )
     except KeyError as exc:
         raise HTTPException(

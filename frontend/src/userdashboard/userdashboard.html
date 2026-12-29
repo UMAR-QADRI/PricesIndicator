@@ -13,7 +13,6 @@
           <p class="truncate text-sm font-semibold tracking-wide text-white sm:text-base">
             Prices Indicator
           </p>
-          <p class="mt-0.5 text-xs text-slate-400">User dashboard</p>
         </div>
       </a>
 
@@ -396,9 +395,15 @@
         </span>
         <span
           *ngFor="let marketplace of searchedMarketplaces"
-          class="rounded-full border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-300"
+          class="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-300"
         >
-          {{ marketplace.name }}
+          <img *ngIf="!missingLogos.has(marketplace.id); else marketplaceText"
+            [src]="'/assets/marketplaces/' + marketplace.id + (marketplace.id === 'shopive' ? '.jpeg' : '.png')"
+            [alt]="marketplace.name" [title]="marketplace.name"
+            class="inline-block h-7 w-20 rounded-md object-contain p-1 align-middle"
+            [style.background-color]="['telex', 'dwatson', 'daraz', 'naheed'].includes(marketplace.id) ? '#173452' : '#fff'"
+            (error)="missingLogos.add(marketplace.id)" />
+          <ng-template #marketplaceText>{{ marketplace.name }}</ng-template>
           <span class="text-slate-500">
             · {{ scraperStatuses[marketplace.id] || 'database' }}
             <ng-container *ngIf="scraperDurations[marketplace.id] !== undefined">
@@ -454,8 +459,7 @@
         <h2 class="font-semibold text-slate-200">No matching data from these marketplaces</h2>
         <ul class="mt-3 space-y-2">
           <li *ngFor="let scraper of emptyScrapers" class="break-words">
-            <span class="font-medium text-slate-200">{{ scraper.name }}:</span>
-            The scraper completed successfully, but no relevant products were found for this keyword.
+            <span class="font-medium text-slate-200">{{ scraper.name }}</span>
           </li>
         </ul>
       </div>

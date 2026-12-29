@@ -35,7 +35,8 @@ WEBSCRAPERS_DIR = BACKEND_DIR / "Webscrappers"
 SETTINGS_PATH = BACKEND_DIR / "scraper_settings.json"
 
 DEFAULT_LIMIT = 10
-MAX_LIMIT = 10
+MAX_LIMIT = 10  # Legacy client request bound
+MAX_PRODUCT_LIMIT = 100  # All eleven adapter signatures support 1..100
 DEFAULT_CACHE_DAYS = 15
 MAX_CACHE_DAYS = 3650
 MAX_CONCURRENT_SCRAPERS = max_concurrent_scrapers()
@@ -137,6 +138,7 @@ _state_lock = threading.Lock()
 _loaded: dict[str, LoadedScraper] = {}
 _enabled: dict[str, bool] = {}
 _cache_days: dict[str, int] = {}
+_product_limits: dict[str, int] = {}
 _module_state_ready: set[str] = set()
 
 
@@ -217,6 +219,7 @@ def initialize_registry() -> None:
         with _settings_lock:
             _enabled.clear()
             _cache_days.clear()
+            _product_limits.clear()
             _load_settings_locked(definitions)
 
         for definition in definitions:
@@ -231,6 +234,7 @@ def get_scrapers() -> list[dict[str, Any]]:
     with _settings_lock:
         enabled = dict(_enabled)
         cache_days = dict(_cache_days)
+        limits = dict(_product_limits)
 
     return [
         {
@@ -238,6 +242,7 @@ def get_scrapers() -> list[dict[str, Any]]:
             "name": scraper.definition.name,
             "enabled": enabled.get(scraper.definition.id, True),
             "available": scraper.callable is not None,
+            "product_limit": limits.get(scraper.definition.id, DEFAULT_LIMIT),
             "cache_days": cache_days.get(
                 scraper.definition.id, DEFAULT_CACHE_DAYS
             ),
@@ -260,6 +265,7 @@ def _scraper_info(scraper: LoadedScraper) -> dict[str, Any]:
         "name": scraper.definition.name,
         "enabled": _enabled.get(scraper.definition.id, True),
         "available": scraper.callable is not None,
+        "product_limit": _product_limits.get(scraper.definition.id, DEFAULT_LIMIT),
         "cache_days": _cache_days.get(
             scraper.definition.id, DEFAULT_CACHE_DAYS
         ),
@@ -270,6 +276,7 @@ def update_scraper_settings(
     scraper_id: str,
     enabled: bool | None = None,
     cache_days: int | None = None,
+    product_limit: int | None = None,
 ) -> dict[str, Any]:
     initialize_registry()
 
@@ -277,6 +284,11 @@ def update_scraper_settings(
         raise KeyError(scraper_id)
 
     with _settings_lock:
+        if product_limit is not None and not _valid_limit(product_limit):
+            raise ValueError("Invalid product limit")
+        previous_limit = _product_limits.get(scraper_id, DEFAULT_LIMIT)
+        if product_limit is not None:
+            _product_limits[scraper_id] = product_limit
         previous_enabled = _enabled.get(scraper_id, True)
         previous_cache_days = _cache_days.get(scraper_id, DEFAULT_CACHE_DAYS)
 
@@ -288,6 +300,7 @@ def update_scraper_settings(
         try:
             _save_settings_locked()
         except Exception:
+            _product_limits[scraper_id] = previous_limit
             _enabled[scraper_id] = previous_enabled
             _cache_days[scraper_id] = previous_cache_days
             raise
@@ -310,15 +323,46 @@ def set_scraper_cache_days(scraper_id: str, cache_days: int) -> dict[str, Any]:
     return update_scraper_settings(scraper_id, cache_days=cache_days)
 
 
+_inflight: dict[tuple, asyncio.Task] = {}
+
+
 async def search_scrapers(
+    keyword: str, scraper_ids: list[str], limit: int = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Share only identical active searches on this loop. Never cache completed jobs."""
+    from copy import deepcopy
+
+    loop = asyncio.get_running_loop()
+    initialize_registry()
+    selected = tuple(dict.fromkeys(scraper_ids))
+    with _settings_lock:
+        enabled = tuple(_enabled.get(source, True) for source in selected)
+        limits = {source: effective_limit(_product_limits.get(source, DEFAULT_LIMIT),
+                                          max(1, min(limit, MAX_LIMIT))) for source in selected}
+    key = (loop, keyword.strip(), selected, enabled, tuple(limits.values()))
+    task = _inflight.get(key)
+    if task is None or task.done():
+        task = loop.create_task(_search_once(keyword, scraper_ids, limits))
+        _inflight[key] = task
+
+        def finished(done):
+            if _inflight.get(key) is done:
+                _inflight.pop(key)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+    return deepcopy(await asyncio.shield(task))
+
+
+async def _search_once(
     keyword: str,
     scraper_ids: list[str],
-    limit: int = DEFAULT_LIMIT,
+    limits: dict[str, int],
 ) -> dict[str, Any]:
     initialize_registry()
 
     keyword = keyword.strip()
-    limit = max(1, min(limit, MAX_LIMIT))
     selected = list(dict.fromkeys(scraper_ids))
 
     with _settings_lock:
@@ -358,6 +402,7 @@ async def search_scrapers(
         scraper: LoadedScraper,
     ) -> tuple[str, list[Any] | None, str | None, str, float]:
         scraper_id = scraper.definition.id
+        limit = limits[scraper_id]
         scraper_lock = _get_scraper_lock(scraper_id)
 
         async with scraper_lock:
@@ -389,6 +434,7 @@ async def search_scrapers(
                     products, retried = await _run_scraper_with_retry(
                         scraper, keyword, limit
                     )
+                    products = products[:limit]
                     status_value = (
                         "partial"
                         if retried
@@ -578,14 +624,26 @@ def _detect_call_style(signature: inspect.Signature) -> str:
     return "keyword_limit"
 
 
+def _valid_limit(value: Any) -> bool:
+    return type(value) is int and 1 <= value <= MAX_PRODUCT_LIMIT
+
+
+def effective_limit(configured: int, requested: int) -> int:
+    # Existing clients always send 10. Smaller explicit requests still narrow results.
+    return configured if requested == DEFAULT_LIMIT else min(configured, requested)
+
+
 def _load_settings_locked(definitions: list[ScraperDefinition]) -> None:
     saved: dict[str, Any] = {}
     saved_cache_days: dict[str, Any] = {}
+    saved_limits = {}
 
     if SETTINGS_PATH.is_file():
         try:
             payload = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
+                if isinstance(payload.get("product_limits"), dict):
+                    saved_limits = payload["product_limits"]
                 if isinstance(payload.get("enabled"), dict):
                     saved = payload["enabled"]
                 if isinstance(payload.get("cache_days"), dict):
@@ -595,6 +653,8 @@ def _load_settings_locked(definitions: list[ScraperDefinition]) -> None:
             saved_cache_days = {}
 
     for definition in definitions:
+        configured = saved_limits.get(definition.id)
+        _product_limits[definition.id] = configured if _valid_limit(configured) else DEFAULT_LIMIT
         value = saved.get(definition.id)
         _enabled[definition.id] = value if isinstance(value, bool) else True
         _cache_days[definition.id] = _normalize_cache_days(
@@ -604,6 +664,7 @@ def _load_settings_locked(definitions: list[ScraperDefinition]) -> None:
 
 def _save_settings_locked() -> None:
     payload = {
+        "product_limits": dict(sorted(_product_limits.items())),
         "enabled": dict(sorted(_enabled.items())),
         "cache_days": dict(sorted(_cache_days.items())),
     }

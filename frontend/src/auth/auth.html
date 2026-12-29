@@ -53,7 +53,7 @@
             <div class="pi-field">
               <label class="pi-label" for="signupName">Name</label>
               <input id="signupName" class="pi-input" type="text" formControlName="name" autocomplete="name" placeholder="Your name" />
-              <p class="pi-field-error" *ngIf="signupName?.touched && signupName?.invalid">Name is required.</p>
+              <p class="pi-field-error" *ngIf="signupName?.touched && signupName?.invalid">Enter a name of up to 100 letters. Spaces, hyphens and apostrophes are allowed.</p>
             </div>
 
             <div class="pi-field">
