@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { adminGuard, authGuard } from '../auth/auth.guard';
 import { App } from './app';
+import { routes } from './app.routes';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -22,5 +24,12 @@ describe('App', () => {
     fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.querySelector('router-outlet')).toBeTruthy();
+  });
+
+  it('protects both user routes and adds role verification to admin', () => {
+    const guards = (path: string) => routes.find(route => route.path === path)?.canActivate;
+    expect(guards('dashboard')).toEqual([authGuard]);
+    expect(guards('wishlist')).toEqual([authGuard]);
+    expect(guards('admin')).toEqual([authGuard, adminGuard]);
   });
 });

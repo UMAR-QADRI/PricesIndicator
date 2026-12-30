@@ -1,26 +1,3 @@
-# ============================================================
-# DARAZ PRODUCT SEARCH API  (FAST build)
-# FastAPI + Playwright (async, one shared browser)
-#
-# Version 5.1.0  -  reviews fixed
-#   Search:  GET /api/search?keyword=iphone+17+pro+max&limit=10
-#   Options: &reviews=true|false     customer reviews (default true)
-#            &review_limit=10        max reviews per product (1-50)
-#            &details=true|false     open every product page (slower)
-#            &debug=true             adds "review_debug" (why a product has no reviews)
-#   Debug:   GET /api/debug/reviews?item_id=123456789   (raw review API answer)
-#
-# Review strategy (fast first, accurate fallbacks):
-#   1. Daraz review API from the warm session page (parallel, rate-limited, retried).
-#   2. If blocked/empty for everything: same API called from a real product page
-#      (correct referer + cookies).
-#   3. Per product still failing: open its product page, read the page's own
-#      getReviewList response, then fall back to reading the review DOM.
-#   Products whose listing says 0 reviews are skipped (saves time).
-#
-# Install:  pip install fastapi uvicorn playwright && playwright install chromium
-# Run:      python daraz.py
-# ============================================================
 
 import sys
 import asyncio
@@ -49,9 +26,6 @@ except ModuleNotFoundError:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("daraz")
 
-# ============================================================
-# CONSTANTS
-# ============================================================
 
 DARAZ_BASE_URL = "https://www.daraz.pk"
 
@@ -65,7 +39,7 @@ DEFAULT_REVIEW_LIMIT = 20
 MAX_REVIEWS = 50
 REVIEW_PAGE_SIZE = 20
 MAX_REVIEW_PAGES = 20
-MAX_CONCURRENT_REVIEW_REQUESTS = 6   # simultaneous review API calls (too many = Daraz throttles)
+MAX_CONCURRENT_REVIEW_REQUESTS = 6
 MAX_BROWSER_PAGES = 4
 CACHE_TTL = 300
 
@@ -104,9 +78,6 @@ async def block_route(route):
         await route.continue_()
 
 
-# ============================================================
-# APPLICATION
-# ============================================================
 
 @asynccontextmanager
 async def lifespan(app):
@@ -162,9 +133,6 @@ async def get_session():
         return page
 
 
-# ============================================================
-# TEXT / NUMBER / URL HELPERS
-# ============================================================
 
 def clean_text(value: Any) -> Optional[str]:
     if value is None:
@@ -307,9 +275,6 @@ def empty_product():
             "brand": None, "shipping": None, "delivery": None, "reviews": []}
 
 
-# ============================================================
-# SEARCH: Daraz JSON endpoint (primary)
-# ============================================================
 
 AJAX_FETCH_JS = """
 async (url) => {
@@ -373,9 +338,6 @@ async def ajax_search_page(keyword, number):
     return data, list_items(data)
 
 
-# ============================================================
-# SEARCH: rendered cards (fallback, ONE browser call)
-# ============================================================
 
 DOM_CARDS_JS = r"""
 () => {
@@ -465,9 +427,6 @@ async def dom_search(keyword):
     return [p for p in (product_from_dom(r) for r in rows or []) if p]
 
 
-# ============================================================
-# SEARCH: orchestration + relevance filter
-# ============================================================
 
 async def search_products_raw(keyword, limit):
     strict, loose, seen = [], [], set()
@@ -515,9 +474,6 @@ async def search_products_raw(keyword, limit):
     return (strict or loose)[:limit]
 
 
-# ============================================================
-# REVIEWS
-# ============================================================
 
 def clean_review_images(values):
     images = []
@@ -714,11 +670,9 @@ async def reviews_via_product_page(product, limit):
         page.on("response", on_response)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT)
-            # 1) API from the product page (right referer + cookies)
             reviews, status = await fetch_reviews_api(page, pid, limit)
             if reviews:
                 return reviews, "product-page-api"
-            # 2) the page's own review request (it loads when the review block is scrolled into view)
             for _ in range(6):
                 if captured:
                     break
@@ -730,7 +684,6 @@ async def reviews_via_product_page(product, limit):
                 got.extend(reviews_from_items(find_review_items(data)))
             if got:
                 return merge_reviews(got, limit=limit), "product-page-xhr"
-            # 3) read rendered DOM
             rows = await page.evaluate(REVIEW_DOM_JS)
             dom = [make_review(r.get("author"), r.get("rating"), r.get("date"), r.get("text"), r.get("images"))
                    for r in rows or []]
@@ -748,7 +701,6 @@ async def reviews_via_product_page(product, limit):
 async def collect_reviews(products, limit, dbg):
     if not products:
         return
-    # listing says "0 reviews" -> nothing to fetch
     todo = [p for p in products if p.get("review_count") != 0 and p.get("product_id")]
     for p in products:
         if p not in todo:
@@ -765,7 +717,6 @@ async def collect_reviews(products, limit, dbg):
 
     failed = [p for p in todo if outcome[p["product_id"]][0] is None]
 
-    # Stage 2: everything failed from the home page -> try API from a real product page
     if failed and len(failed) == len(todo):
         first_url = next((p["product_url"] for p in todo if p.get("product_url")), None)
         if first_url:
@@ -784,7 +735,6 @@ async def collect_reviews(products, limit, dbg):
                     await tmp.close()
             failed = [p for p in todo if outcome[p["product_id"]][0] is None]
 
-    # Stage 3: per-product page fallback (only products whose API call failed; only if they should have reviews)
     if failed:
         log.info("reviews: API failed for %d products, using product pages", len(failed))
         res3 = await asyncio.gather(*[reviews_via_product_page(p, limit) for p in failed],
@@ -804,9 +754,6 @@ async def collect_reviews(products, limit, dbg):
     log.info("reviews: %d/%d products have reviews", got_any, len(todo))
 
 
-# ============================================================
-# DETAIL PAGES (optional, details=true)
-# ============================================================
 
 DETAIL_JS = r"""
 () => {
@@ -914,9 +861,6 @@ async def enrich_product(product):
             await page.close()
 
 
-# ============================================================
-# SEARCH ENDPOINT
-# ============================================================
 
 @app.get("/api/search")
 async def search_products(
@@ -960,7 +904,6 @@ async def search_products(
     if debug:
         response["review_debug"] = dbg
 
-    # never cache a result where reviews were expected but missing
     reviews_missing = reviews and any(p.get("review_count") and not p["reviews"] for p in products)
     if products and not reviews_missing:
         cache_set(cache_key, response)
@@ -982,9 +925,6 @@ async def debug_reviews(item_id: str = Query(..., description="Daraz item id (th
             "json_preview": json.dumps(data)[:2500] if data is not None else None}
 
 
-# ============================================================
-# HEALTH / ROOT
-# ============================================================
 
 @app.get("/health")
 async def health():

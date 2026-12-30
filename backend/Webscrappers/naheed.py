@@ -48,9 +48,9 @@ PLATFORM = "Naheed"
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 100
 MAX_SEARCH_PAGES = 10
-SEARCH_WAVE = 3            # search pages fetched in parallel
-MAX_HTTP = 8               # simultaneous HTTP requests
-MAX_BROWSER_PAGES = 3      # simultaneous fallback tabs
+SEARCH_WAVE = 3
+MAX_HTTP = 8
+MAX_BROWSER_PAGES = 3
 MAX_REVIEWS = 20
 CACHE_TTL = 300
 NAVIGATION_TIMEOUT = navigation_timeout_ms()
@@ -116,7 +116,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["GET"], allow_headers=["*"])
 
 
-# ------------------------------ Helpers ------------------------------
 
 def clean_text(value: Any) -> Optional[str]:
     if value is None or isinstance(value, (dict, list)):
@@ -269,7 +268,6 @@ def blank_product() -> dict[str, Any]:
     }
 
 
-# ------------------------------ JSON-LD ------------------------------
 
 def jsonld_objects(soup: BeautifulSoup) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
@@ -405,7 +403,6 @@ def apply_jsonld(product: dict[str, Any], obj: dict[str, Any]) -> None:
             })
 
 
-# ------------------------------ Search cards ------------------------------
 
 CARD_SELECTORS = ["li.product-item", ".products-grid .product-item", ".product-items .product-item",
                   ".product-item", ".item.product", ".products-grid .item", ".product-card"]
@@ -486,7 +483,6 @@ def products_from_html(html: str) -> list[dict[str, Any]]:
     return products
 
 
-# ------------------------------ Fetching (HTTP first, browser fallback) ------------------------------
 
 async def fetch_html(url: str) -> Optional[str]:
     """Plain HTTP through the browser's cookie jar. None if blocked / failed."""
@@ -520,14 +516,13 @@ async def browser_html(url: str, wait_selector: str) -> Optional[str]:
             await page.close()
 
 
-# ------------------------------ Search ------------------------------
 
 async def search_page(keyword: str, number_: int) -> list[dict[str, Any]]:
     url = f"{SEARCH_URL}?q={quote(keyword)}" + (f"&p={number_}" if number_ > 1 else "")
     html = await fetch_html(url)
     if html is not None:
         products = products_from_html(html)
-        if products or number_ > 1:      # an empty later page just means "no more results"
+        if products or number_ > 1:
             return products
     html = await browser_html(url, "li.product-item, .product-item")
     return products_from_html(html) if html else []
@@ -556,7 +551,6 @@ async def search_products_raw(keyword: str, limit: int) -> list[dict[str, Any]]:
     first = await search_page(keyword, 1)
     new, rel = absorb(first)
     next_page = 2
-    # keep paging only while the results are still mostly relevant
     while new and rel >= 0.6 * new and len(strict) < limit and next_page <= MAX_SEARCH_PAGES:
         wave = list(range(next_page, min(next_page + SEARCH_WAVE, MAX_SEARCH_PAGES + 1)))
         results = await asyncio.gather(*[search_page(keyword, n) for n in wave])
@@ -571,7 +565,6 @@ async def search_products_raw(keyword: str, limit: int) -> list[dict[str, Any]]:
     return (strict or loose)[:limit]
 
 
-# ------------------------------ Detail-page extraction ------------------------------
 
 def extract_specifications(soup: BeautifulSoup) -> dict[str, str]:
     specs: dict[str, str] = {}
@@ -624,7 +617,7 @@ def extract_reviews(soup: BeautifulSoup) -> list[dict[str, Any]]:
             body = first_text(item, [".review-content", ".review-text", "[itemprop='reviewBody']", ".description"])
             date = first_text(item, ["time", ".review-date", "[itemprop='datePublished']"])
             rating = number(first_attr(item, [("[itemprop='ratingValue']", "content"), ("[data-rating]", "data-rating")]))
-            if rating is None:  # Magento stars: title="80%" -> 4
+            if rating is None:
                 pct = first_attr(item, [(".rating-result", "title")])
                 if pct and "%" in pct and number(pct) is not None:
                     rating = round(number(pct) / 20, 1)
@@ -774,7 +767,6 @@ async def enrich_product(product: dict[str, Any], want_reviews: bool) -> None:
         print(f"Detail enrichment skipped for {url}: {exc}", file=sys.stderr)
 
 
-# ------------------------------ Output cleanup ------------------------------
 
 REMOVED_FIELDS = {"in_stock", "purchasable", "sku", "brand_store_url", "highlights", "specifications",
                   "shipping", "shipping_cost", "return_policy", "payment_options", "official_store",
@@ -797,7 +789,6 @@ def finalize(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return products
 
 
-# ------------------------------ API ------------------------------
 
 @app.get("/")
 async def root() -> dict[str, Any]:

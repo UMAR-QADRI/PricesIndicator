@@ -267,7 +267,6 @@ def normalize_product(
     price_timestamp = parse_datetime(
         product.get("price_timestamp") or product.get("timestamp") or product.get("updated_at")
     )
-    last_fetched_at = parse_datetime(product.get("last_fetched_at"))
 
     identity_source = "|".join(
         filter(

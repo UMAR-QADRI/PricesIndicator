@@ -1,5 +1,4 @@
 <div class="pi-app-shell min-h-screen">
-  <!-- Header -->
   <header class="pi-page-header sticky top-0 z-30">
     <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
       <a routerLink="/dashboard" class="flex min-w-0 items-center gap-3">
@@ -54,7 +53,6 @@
 
   <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
 
-    <!-- Welcome -->
     <section class="border-b border-white/10 pb-6">
       <h1 class="mt-1 break-words text-2xl font-semibold tracking-tight text-white sm:text-3xl">
         Welcome<span *ngIf="user">, {{ user.name }}</span>
@@ -65,7 +63,6 @@
       </p>
     </section>
 
-    <!-- Loading -->
     <div
       *ngIf="loading"
       role="status"
@@ -95,7 +92,6 @@
       <span>Loading your account...</span>
     </div>
 
-    <!-- Error -->
     <div
       *ngIf="errorMessage"
       role="alert"
@@ -112,7 +108,6 @@
       </button>
     </div>
 
-    <!-- Product search -->
     <section
       *ngIf="user && !loading"
       class="mt-6 min-w-0 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6"
@@ -260,7 +255,6 @@
       </p>
     </section>
 
-    <!-- Wishlist -->
     <section
       *ngIf="user && !loading && wishlistOpen"
       class="mt-6 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6"
@@ -370,7 +364,6 @@
       </div>
     </section>
 
-    <!-- Search results -->
     <section *ngIf="user && !loading && hasSearched" class="mt-6">
 
       <div
@@ -604,14 +597,12 @@
 
     </section>
 
-    <!-- Footer -->
     <footer class="mt-10 flex flex-col gap-2 border-t border-white/10 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
       <span>Prices Indicator · User dashboard</span>
       <span>Product search</span>
     </footer>
   </main>
 
-  <!-- Search filters modal -->
   <div
     *ngIf="filtersOpen"
     class="pi-modal-backdrop fixed inset-0 z-40 flex justify-end bg-black/65 p-3 backdrop-blur-sm sm:p-5"
@@ -835,7 +826,6 @@
     </aside>
   </div>
 
-  <!-- Product details modal -->
   <div
     *ngIf="selectedProduct"
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-[1px] sm:p-5"
@@ -899,7 +889,6 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="min-w-0">
                   <p class="pi-stat-label">Price history</p>
-                  <!-- <p class="pi-page-subtitle mt-1 text-xs">Recorded when cached results expire and prices change.</p> -->
                 </div>
                 <span *ngIf="priceHistoryState(selectedProduct) === 'ready'" class="pi-chip">{{ selectedProduct.price_history?.length }} updates</span>
               </div>

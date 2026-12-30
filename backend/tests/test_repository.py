@@ -108,7 +108,6 @@ async def test_duplicate_products_are_updated_and_variants_stay_separate():
     session.execute = lambda statement: SimpleNamespace(
         scalar_one_or_none=lambda: existing if statement is not None else None
     )
-    # The fake above always returns the same row; simulate a new variant on the third call.
     calls = {"count": 0}
 
     async def execute(statement):

@@ -1,12 +1,3 @@
-# priceoye.py
-# PriceOye scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 6.3.1  (review extraction fix: author / rating / text / images)
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python priceoye.py
 
 import sys
 import asyncio
@@ -38,7 +29,6 @@ app = FastAPI(title="PriceOye Product Scraper", version="6.3.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
-# ----------------------------- General helpers -----------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -125,7 +115,6 @@ def empty_product(url, title=None):
             "brand": None, "availability": None, "rating": None,
             "review_count": None, "reviews": []}
 
-# ----------------------------- JSON extraction -----------------------------
 def walk_json(value):
     out = []
     if isinstance(value, dict):
@@ -203,7 +192,6 @@ def schema_rating(schema):
         rating = None
     return rating, count
 
-# --------------------------------- Prices ----------------------------------
 def meta_price(soup):
     for selector in ('meta[property="product:price:amount"]', 'meta[property="og:price:amount"]', 'meta[itemprop="price"]'):
         node = soup.select_one(selector)
@@ -263,7 +251,6 @@ def extract_discount(soup, text=""):
     match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*OFF\b", text or "", re.I)
     return f"{match.group(1)}% OFF" if match else None
 
-# ---------------------------- Ratings / reviews ----------------------------
 def extract_overall_rating(soup, text=""):
     rating = count = None
     for selector in ('[itemprop="ratingValue"]', '[data-rating]', "[class*='average-rating']",
@@ -306,7 +293,6 @@ def extract_review_images(node, page_url):
             if not url or any(word in url.lower() for word in excluded):
                 continue
             path = urlparse(url).path.lower()
-            # Customer photos on PriceOye are commonly under /review/.
             if "/review/" not in path and not path.endswith((".jpg", ".jpeg", ".png", ".webp", ".avif")):
                 continue
             if path.endswith((".svg", ".gif")):
@@ -331,7 +317,6 @@ def normalize_author(value):
     if not value:
         return None
     parts = value.split()
-    # PriceOye shows avatar initials before the name: "UB Usman Butt", "SY Syeda", "RA Raza"
     if len(parts) >= 2 and re.fullmatch(r"[A-Z]{1,3}", parts[0]):
         rest = parts[1:]
         initials = "".join(w[0] for w in rest if w).upper()
@@ -439,8 +424,6 @@ def extract_review_record(node, page_url=BASE_URL):
     text = clean_text(body_node.get_text(" ", strip=True)) if body_node else None
     images = extract_review_images(node, page_url)
     if not text:
-        # Fallback is deliberately conservative: remove name/date and UI labels
-        # instead of returning the author as the review body.
         lines = [clean_text(x) for x in node.get_text("\n", strip=True).splitlines()]
         lines = [x for x in lines if x and x.casefold() not in {"show more", "load more", "verified purchase"}]
         if author:
@@ -512,7 +495,6 @@ def extract_reviews_from_json(objects, page_url=BASE_URL):
             break
     return reviews
 
-# ------------------------- Dedicated reviews page -------------------------
 async def extract_rendered_priceoye_reviews(page):
     """Read rendered review cards: one card per review, author / date / stars / text / images separated."""
     script = r"""
@@ -547,7 +529,7 @@ async def extract_rendered_priceoye_reviews(page):
           const m = raw.match(/(?:rating|rated|stars?)\s*[:=]?\s*([0-5](?:\.\d+)?)/i) || raw.match(/\b([0-5](?:\.\d+)?)\s*(?:\/\s*5|out of 5)\b/i);
           if (m && Number(m[1]) >= 0 && Number(m[1]) <= 5) return Number(m[1]);
         }
-        // star bar drawn with a percentage width (e.g. width: 80% => 4 stars)
+
         for (const el of card.querySelectorAll('[style*="width"]')) {
           const m = (el.getAttribute('style') || '').match(/width\s*:\s*(\d+(?:\.\d+)?)%/i);
           const ctx = ((el.className || '') + ' ' + ((el.parentElement && el.parentElement.className) || '')).toString().toLowerCase();
@@ -556,12 +538,12 @@ async def extract_rendered_priceoye_reviews(page):
             if (v > 0 && v <= 5) return Math.round(v * 10) / 10;
           }
         }
-        // text stars
+
         const txt = card.innerText || '';
         const filledChars = (txt.match(/★/g) || []).length;
         const emptyChars = (txt.match(/☆/g) || []).length;
         if (filledChars + emptyChars >= 1 && filledChars + emptyChars <= 5) return filledChars;
-        // star images
+
         const stars = [...card.querySelectorAll('img')].filter(isStar);
         if (stars.length) {
           let filled = 0, known = 0;
@@ -574,7 +556,7 @@ async def extract_rendered_priceoye_reviews(page):
             if (isFilled) { known++; filled++; }
           }
           if (known > 0) return Math.min(5, filled);
-          // No filled/empty marker in the DOM: assume the number of star images shown is the rating.
+
           if (stars.length <= 5) return stars.length;
         }
         return null;
@@ -601,7 +583,7 @@ async def extract_rendered_priceoye_reviews(page):
         return out.slice(0, 10);
       };
 
-      // Innermost elements that contain a review date.
+
       const dateEls = [...document.querySelectorAll('body *')].filter(el => {
         if (['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName)) return false;
         const t = clean(el.textContent);
@@ -612,7 +594,7 @@ async def extract_rendered_priceoye_reviews(page):
 
       const results = [], seen = new Set();
       for (const dateEl of dateEls) {
-        // Climb to the largest ancestor that still contains exactly ONE review date.
+
         let card = dateEl.parentElement || dateEl, el = card;
         while (el && el !== document.body && el !== document.documentElement) {
           const t = clean(el.innerText || el.textContent);
@@ -621,7 +603,7 @@ async def extract_rendered_priceoye_reviews(page):
           card = el; el = el.parentElement;
         }
         let lines = (card.innerText || card.textContent || '').split(/\n+/).map(clean).filter(Boolean);
-        // Seller reply ("Priceoye.pk" ...) is not part of the customer's review.
+
         const sellerIdx = lines.findIndex(l => /^priceoye(\.pk)?$/i.test(l));
         if (sellerIdx > 0) lines = lines.slice(0, sellerIdx);
         lines = lines.filter(l => !/^priceoye(\.pk)?$/i.test(l) && !/^looking forward to serving you/i.test(l) && !junk(l));
@@ -629,7 +611,7 @@ async def extract_rendered_priceoye_reviews(page):
         const dateIndex = lines.findIndex(isDateLine);
         const date = dateIndex >= 0 ? lines[dateIndex].match(dateRe)[0] : (clean(dateEl.textContent).match(dateRe) || [null])[0];
 
-        // ---- author (order independent) ----
+
         let author = null;
         const authorNode = card.querySelector('[itemprop="author"], [class*="reviewer-name"], [class*="review-author"], [class*="author-name"], [class*="user-name"], [class*="customer-name"]');
         if (authorNode) {
@@ -651,7 +633,7 @@ async def extract_rendered_priceoye_reviews(page):
           }
         }
 
-        // ---- text ----
+
         const authorLow = author ? author.toLowerCase() : null;
         const textLines = lines.filter(l =>
           !isDateLine(l) && !initialsOnly(l) &&
@@ -744,7 +726,6 @@ async def scrape_dedicated_reviews(browser, product_url):
                     pass
                 reviews = merge_reviews(reviews, await extract_rendered_priceoye_reviews(page))
                 break
-        # Old DOM/JSON extraction is only a fallback now (it produced the fragment records).
         if not reviews:
             soup = BeautifulSoup(await page.content(), "html.parser")
             objects = extract_json_objects(soup, embedded=True) + extract_json_objects(soup)
@@ -758,7 +739,6 @@ async def scrape_dedicated_reviews(browser, product_url):
     finally:
         await context.close()
 
-# --------------------------- Product data helpers --------------------------
 def extract_image(soup, page_url, schema=None):
     if schema:
         value = schema.get("image")
@@ -794,7 +774,6 @@ async def get_description(page, soup, schema):
             if text and len(text) > 20: return text
     return clean_text(schema.get("description"))
 
-# ------------------------------ Search logic -------------------------------
 def is_product_url(url):
     path = urlparse(url).path.strip("/").lower()
     excluded = {"shop", "products", "search", "cart", "checkout", "login", "register", "account", "about", "contact",
@@ -892,7 +871,6 @@ async def scrape_search_pages(browser, keyword, limit):
     finally:
         await context.close()
 
-# ---------------------------- Product scraping -----------------------------
 async def open_reviews_section(page):
     labels = re.compile(r"^(reviews?|customer reviews?|ratings? ?(&|and)? ?reviews?)(\s*\(?\d+\)?)?$", re.I)
     for selector in ("a", "button", "[role='tab']", "[role='button']"):
@@ -995,7 +973,6 @@ async def scrape_product(browser, item, semaphore):
             await context.close()
         return product
 
-# --------------------------------- API -------------------------------------
 @app.get("/")
 async def home():
     return {"name": "PriceOye Product Scraper", "version": "6.3.1", "status": "running",

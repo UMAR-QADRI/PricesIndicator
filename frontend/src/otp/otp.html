@@ -2,7 +2,6 @@
 <div class="pi-secondary-auth min-h-screen flex items-center justify-center bg-[#071426] px-4 py-10 text-white">
   <div class="w-full max-w-md">
 
-    <!-- Brand -->
     <div class="mb-8 text-center">
       <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 shadow-lg shadow-black/20">
         <svg
@@ -34,10 +33,8 @@
       </p>
     </div>
 
-    <!-- OTP Card -->
     <div class="rounded-3xl border border-slate-700/70 bg-[#10213A] p-6 shadow-2xl shadow-black/30 sm:p-8">
 
-      <!-- Status Icon -->
       <div class="mb-6 flex justify-center">
         <div class="flex h-14 w-14 items-center justify-center rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/10">
           <svg
@@ -84,7 +81,6 @@
           Enter all 6 digits from your verification email.
         </p>
 
-        <!-- Validation Error -->
         <div
           id="otp-error"
           *ngIf="otpForm.controls['otp'].touched && otpForm.controls['otp'].invalid"
@@ -94,7 +90,6 @@
           Please enter a valid six-digit code.
         </div>
 
-        <!-- Server Error -->
         <div
           *ngIf="errorMessage"
           class="mt-4 rounded-xl border border-red-400/20 bg-red-500/10 px-4 py-3 text-sm text-red-300"
@@ -103,7 +98,6 @@
           {{ errorMessage }}
         </div>
 
-        <!-- Success Message -->
         <div
           *ngIf="successMessage"
           class="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300"
@@ -112,7 +106,6 @@
           {{ successMessage }}
         </div>
 
-        <!-- Verify Button -->
         <button
           type="submit"
           [disabled]="isLoading || !hasChallenge"
@@ -159,7 +152,6 @@
         </button>
       </form>
 
-      <!-- Resend OTP -->
       <div class="mt-4 text-center">
         <button
           type="button"
@@ -193,7 +185,6 @@
         </button>
       </div>
 
-      <!-- Back to Login -->
       <div class="mt-6 border-t border-slate-700/70 pt-5 text-center">
         <button
           type="button"
@@ -216,7 +207,6 @@
       </div>
     </div>
 
-    <!-- Security Note -->
     <div class="mt-6 flex items-start justify-center gap-2 px-3 text-center">
       <svg
         class="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]/80"

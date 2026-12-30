@@ -6,9 +6,10 @@ import smtplib
 import socket
 import ssl
 
+from email.headerregistry import Address
 from email.message import EmailMessage
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from email.policy import SMTP, SMTPUTF8
+from email.utils import formatdate, make_msgid
 
 import httpx
 
@@ -22,7 +23,7 @@ GMAIL_SEND_URL = (
 GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 
-SUBJECT = "Verify your email address \u2014 Prices Indicator"
+SUBJECT = "Your Prices Indicator verification code"
 PASSWORD_RESET_SUBJECT = "Reset your password \u2014 Prices Indicator"
 
 
@@ -42,44 +43,33 @@ def _truthy(value: str) -> bool:
 
 def _otp_text(name: str, otp: str) -> str:
     greeting_name = (name or "").strip() or "there"
-
     return (
         f"Hello {greeting_name},\n\n"
-        "Welcome to Prices Indicator!\n\n"
-        "We're excited to have you join us. To complete your registration "
-        "and verify your email address, please enter the verification "
-        "code below:\n\n"
+        "Enter this code in Prices Indicator to verify your email address "
+        "and finish creating your account:\n\n"
         f"{otp}\n\n"
-        "This code expires in 10 min. For your security, please do not "
-        "share this code with anyone.\n\n"
-        "If you did not request this registration, you can safely ignore "
-        "this email.\n\n"
-        "Best regards,\n"
-        "The Prices Indicator Team\n"
+        "This code expires in 10 minutes. Do not share it with anyone.\n\n"
+        "If you did not request a Prices Indicator account, ignore this email.\n"
     )
 
 
 def _otp_html(name: str, otp: str) -> str:
-    greeting_name = (name or "").strip() or "there"
-    safe_name = html.escape(greeting_name)
-    safe_otp = html.escape(otp)
-
+    greeting_name = html.escape((name or "").strip() or "there")
     return (
-        "<!doctype html><html><body "
-        "style=\"font-family:Arial,Helvetica,sans-serif;color:#111;\">"
-        f"<p>Hello {safe_name},</p>"
-        "<p>Welcome to Prices Indicator!</p>"
-        "<p>We're excited to have you join us. To complete your "
-        "registration and verify your email address, please enter the "
-        "verification code below:</p>"
-        f"<p style=\"font-size:28px;font-weight:bold;"
-        f"letter-spacing:4px;\">{safe_otp}</p>"
-        "<p>This code expires in 10 min. For your security, please do "
-        "not share this code with anyone.</p>"
-        "<p>If you did not request this registration, you can safely ignore "
-        "this email.</p>"
-        "<p>Best regards,<br>The Prices Indicator Team</p>"
-        "</body></html>"
+        '<!doctype html><html lang="en"><body style="font-family:Arial,sans-serif;'
+        'font-size:16px;line-height:1.5;color:#162c24;background:#fff">'
+        '<div style="max-width:480px;margin:auto;padding:20px">'
+        '<strong>Prices Indicator</strong>'
+        f"<p>Hello {greeting_name},</p>"
+        "<p>Enter this code in Prices Indicator to verify your email address "
+        "and finish creating your account:</p>"
+        '<p style="font-size:30px;font-weight:bold;letter-spacing:4px;'
+        'background:#eef5f1;padding:12px;text-align:center">'
+        f"{html.escape(otp)}</p>"
+        "<p>This code expires in <strong>10 minutes</strong>. "
+        "Do not share it with anyone.</p>"
+        "<p>If you did not request a Prices Indicator account, ignore this email.</p>"
+        "</div></body></html>"
     )
 
 
@@ -402,8 +392,6 @@ def _gmail_settings() -> dict:
 
 
 def _gmail_access_token(settings: dict) -> str:
-    # google-auth performs the OAuth refresh-token exchange over HTTPS and
-    # validates the token audience. No refresh token is ever logged.
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
@@ -419,7 +407,6 @@ def _gmail_access_token(settings: dict) -> str:
     try:
         credentials.refresh(Request())
     except Exception as exc:
-        # Refresh failures are auth problems (bad/revoked/expired token).
         raise EmailSendError("auth") from exc
 
     if not credentials.token:
@@ -439,18 +426,23 @@ def _gmail_raw_message(
         purpose, name, otp
     )
 
-    message = MIMEMultipart("alternative")
-    message["To"] = to_email
-    message["From"] = (
-        f"{settings['sender_name']} <{settings['sender_email']}>"
-    )
-    message["Subject"] = subject
-    message.attach(MIMEText(text_content, "plain", "utf-8"))
-    message.attach(MIMEText(html_content, "html", "utf-8"))
-
-    return base64.urlsafe_b64encode(
-        message.as_bytes()
-    ).decode("ascii")
+    try:
+        sender = Address(
+            display_name=settings["sender_name"] or "Prices Indicator",
+            addr_spec=settings["sender_email"],
+        )
+        message = EmailMessage(policy=SMTP if to_email.isascii() else SMTPUTF8)
+        message["From"] = sender
+        message["Reply-To"] = sender
+        message["To"] = to_email
+        message["Subject"] = subject
+        message["Date"] = formatdate(usegmt=True)
+        message["Message-ID"] = make_msgid(domain=sender.domain)
+        message.set_content(text_content, charset="utf-8")
+        message.add_alternative(html_content, subtype="html", charset="utf-8")
+        return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+    except ValueError as exc:
+        raise EmailSendError("sender") from exc
 
 
 async def _send_gmail_api(
@@ -461,7 +453,6 @@ async def _send_gmail_api(
 ) -> None:
     settings = _gmail_settings()
 
-    # Run the blocking token refresh off the event loop.
     access_token = await asyncio.to_thread(
         _gmail_access_token, settings
     )

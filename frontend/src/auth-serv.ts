@@ -396,13 +396,6 @@ export class AuthServ {
     );
   }
 
-  getAdminUser(userId: number): Observable<AdminUser> {
-    return this.http.get<AdminUser>(
-      `${this.apiUrl}/admin/users/${userId}`,
-      { headers: this.getAuthHeaders() }
-    );
-  }
-
   getAdminUserLogins(
     userId: number,
     options: { page?: number; pageSize?: number } = {}
@@ -585,14 +578,6 @@ export class AuthServ {
     try {
       localStorage.setItem(key, JSON.stringify(items));
     } catch {
-      // Storage failures are non-fatal; database remains authoritative.
-    }
-  }
-
-  clearLocalWishlist(): void {
-    const key = this.wishlistStorageKey();
-    if (key) {
-      localStorage.removeItem(key);
     }
   }
 

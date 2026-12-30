@@ -58,7 +58,6 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
         )
 
     def log_message(self, *args):
-        # Keep the console quiet; we print our own messages.
         return
 
 
@@ -139,10 +138,6 @@ def authorize(client_id: str, client_secret: str) -> str:
     if not server.auth_code:
         raise SystemExit("No authorization code was received (timed out).")
 
-    # The token request MUST reuse the exact redirect_uri string sent in the
-    # authorization request, and the same Desktop OAuth client credentials.
-    # Google rejects a mismatch with 400 "redirect_uri_mismatch" (or 401 for
-    # client credential problems).
     response = httpx.post(
         TOKEN_URL,
         data={

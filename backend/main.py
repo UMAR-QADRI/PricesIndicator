@@ -116,18 +116,6 @@ def _database_cache_is_fresh(
     return False
 
 
-def _read_int_env(name: str, default: int) -> int | None:
-    raw_value = os.getenv(name)
-
-    if raw_value is None or not raw_value.strip():
-        return default
-
-    try:
-        return int(raw_value.strip())
-    except ValueError:
-        return None
-
-
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "30"))
@@ -182,9 +170,6 @@ async def startup():
         type(asyncio.get_running_loop()).__name__,
         type(asyncio.get_event_loop_policy()).__name__,
     )
-    # create_all() creates missing tables but does not alter existing ones.
-    # These idempotent statements add the admin user-management columns to
-    # databases created by earlier versions without dropping any data.
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(
@@ -279,9 +264,6 @@ async def shutdown():
     await close_cache_client()
 
 
-# ----------------------------
-# Request schemas
-# ----------------------------
 
 PASSWORD_POLICY_MESSAGE = (
     "Password must be at least 8 characters and include an uppercase letter, "
@@ -301,13 +283,6 @@ def validate_password_strength(password: str) -> str:
     if not (has_upper and has_lower and has_digit and has_special):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=PASSWORD_POLICY_MESSAGE)
     return password
-
-
-def normalize_otp_code(value: str) -> str:
-    otp = (value or "").strip()
-    if not otp.isdigit() or len(otp) != 6:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 6-digit verification code.")
-    return otp
 
 
 class SignupRequest(BaseModel):
@@ -372,9 +347,6 @@ class WishlistCreateRequest(BaseModel):
     product_data: dict[str, Any] = Field(default_factory=dict)
 
 
-# ----------------------------
-# Helpers
-# ----------------------------
 
 def normalize_email(email: str) -> str:
     return email.strip().lower()
@@ -409,7 +381,6 @@ def role_for_email(email: str) -> str:
 
 def hash_password(password: str) -> str:
     validate_password_strength(password)
-    # bcrypt only accepts up to 72 bytes.
     password_bytes = password.encode("utf-8")
 
     if len(password_bytes) > 72:
@@ -485,8 +456,6 @@ def authentication_provider(user: User) -> str:
 
 
 def admin_user_response(user: User) -> dict:
-    # Only expose fields the admin dashboard needs. Password hashes,
-    # Google subject identifiers, OTP data, and tokens stay server-side.
     return {
         "id": user.id,
         "name": user.name,
@@ -586,8 +555,6 @@ async def get_user_or_404(
 
 
 def promote_allowlisted_admin(user: User) -> None:
-    # ADMIN_EMAILS remains a trusted bootstrap source. It can promote an
-    # account, but never silently demotes an admin managed from the panel.
     if role_for_email(user.email) == "admin":
         user.role = "admin"
 
@@ -674,8 +641,6 @@ async def issue_otp(user: User, db: AsyncSession) -> str:
     otp = f"{secrets.randbelow(1_000_000):06d}"
     challenge_id = secrets.token_urlsafe(32)
 
-    # Keep older challenges usable until the new email is accepted. If the
-    # provider fails, the user can still use their previous code or retry.
     existing = await db.execute(
         select(OTPChallenge).where(
             OTPChallenge.user_id == user.id,
@@ -790,9 +755,6 @@ async def issue_password_reset_otp(
     return challenge_id
 
 
-# ----------------------------
-# JWT authentication
-# ----------------------------
 
 async def get_current_user(
     credentials: Annotated[
@@ -837,8 +799,6 @@ async def get_current_user(
             detail="User account not found.",
         )
 
-    # Stateless JWTs are checked against the current account row on every
-    # request, so blocking or deleting an account invalidates existing tokens.
     if user.is_blocked:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -851,8 +811,6 @@ async def get_current_user(
             detail="Email verification is required.",
         )
 
-    # The server's allowlist can promote an account, but role edits made in
-    # the admin panel are persisted and are not overwritten on every request.
     if role_for_email(user.email) == "admin" and user.role != "admin":
         user.role = "admin"
         await db.commit()
@@ -873,9 +831,6 @@ async def get_admin_user(
     return user
 
 
-# ----------------------------
-# Signup
-# ----------------------------
 
 @app.post("/auth/signup", status_code=201)
 async def signup(
@@ -909,8 +864,6 @@ async def signup(
     if existing_user and (
         existing_user.email_verified or existing_user.is_blocked
     ):
-        # Generic response so an attacker cannot probe which emails exist,
-        # and blocked accounts cannot restart verification.
         return JSONResponse(
             status_code=200,
             content={
@@ -922,7 +875,6 @@ async def signup(
         )
 
     if existing_user:
-        # Reuse the unverified account and refresh its credentials.
         user = existing_user
         user.name = name
         user.password_hash = hash_password(data.password)
@@ -942,7 +894,6 @@ async def signup(
         try:
             await db.commit()
         except IntegrityError:
-            # Handles the small race window between the lookup and insert.
             await db.rollback()
             raise HTTPException(
                 status_code=409,
@@ -951,8 +902,6 @@ async def signup(
 
         await db.refresh(user)
 
-    # The account stays unverified if delivery fails; issue_otp raises a
-    # single generic 503 and never exposes a challenge id.
     challenge_id = await issue_otp(user, db)
 
     return {
@@ -962,9 +911,6 @@ async def signup(
     }
 
 
-# ----------------------------
-# Password login
-# ----------------------------
 
 @app.post("/auth/login")
 async def login(
@@ -981,7 +927,6 @@ async def login(
     )
     user = result.scalar_one_or_none()
 
-    # Password verification happens before any account-status response.
     if (
         user is None
         or user.password_hash is None
@@ -1004,7 +949,6 @@ async def login(
             detail="Unable to sign in. Please verify your email.",
         )
 
-    # Password login is the only factor after email verification.
     promote_allowlisted_admin(user)
     await record_successful_login(user, "password", db)
     await db.commit()
@@ -1018,9 +962,6 @@ async def login(
     }
 
 
-# ----------------------------
-# Resend verification OTP
-# ----------------------------
 
 @app.post("/auth/resend-otp")
 async def resend_otp(
@@ -1074,8 +1015,6 @@ async def resend_otp(
             detail="This email is already verified. You can log in.",
         )
 
-    # Throttle repeated resend requests. The referenced challenge is locked
-    # above, and issue_otp invalidates every older unused challenge.
     latest_result = await db.execute(
         select(OTPChallenge)
         .where(OTPChallenge.user_id == user.id)
@@ -1119,9 +1058,6 @@ async def resend_otp(
     }
 
 
-# ----------------------------
-# Verify email OTP
-# ----------------------------
 
 @app.post("/auth/verify-otp")
 async def verify_otp(
@@ -1153,7 +1089,6 @@ async def verify_otp(
     now = datetime.now(timezone.utc)
     expires_at = challenge.expires_at
 
-    # Some PostgreSQL configurations/drivers can return naive datetimes.
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
 
@@ -1230,9 +1165,6 @@ async def verify_otp(
     }
 
 
-# ----------------------------
-# Forgot password
-# ----------------------------
 
 PASSWORD_RESET_GENERIC_MESSAGE = (
     "If an account exists for that email, a password reset code has "
@@ -1264,8 +1196,6 @@ async def forgot_password(
     )
     user = result.scalar_one_or_none()
 
-    # Unknown, blocked, and Google-only accounts receive the same response.
-    # A Google-only account has no local password to reset.
     if (
         user is None
         or user.is_blocked
@@ -1575,9 +1505,6 @@ async def reset_password(
 
     user.password_hash = new_password_hash
 
-    # Consume the authorizing challenge and every other outstanding reset
-    # challenge for this user so neither the OTP nor any reset token can be
-    # reused.
     await db.execute(
         update(PasswordResetChallenge)
         .where(
@@ -1599,9 +1526,6 @@ async def reset_password(
     }
 
 
-# ----------------------------
-# Google Sign-In
-# ----------------------------
 
 @app.post("/auth/google")
 async def google_login(
@@ -1640,14 +1564,12 @@ async def google_login(
             detail="Google must provide a verified email address.",
         )
 
-    # Prefer an existing Google-linked account.
     result = await db.execute(
         select(User).where(User.google_sub == google_sub)
     )
     user = result.scalar_one_or_none()
 
     if user is None:
-        # Link Google to an existing password account by email.
         result = await db.execute(
             select(User).where(User.email == email)
         )
@@ -1670,7 +1592,6 @@ async def google_login(
         db.add(user)
 
     else:
-        # Do not overwrite a different Google identity already linked.
         if user.google_sub and user.google_sub != google_sub:
             raise HTTPException(
                 status_code=409,
@@ -1696,9 +1617,6 @@ async def google_login(
     }
 
 
-# ----------------------------
-# Current user
-# ----------------------------
 
 @app.get("/auth/me")
 async def get_me(
@@ -1707,9 +1625,6 @@ async def get_me(
     return user_response(user)
 
 
-# ----------------------------
-# Protected admin example
-# ----------------------------
 
 @app.get("/admin/check")
 async def admin_check(
@@ -1721,9 +1636,6 @@ async def admin_check(
     }
 
 
-# ----------------------------
-# Admin user management
-# ----------------------------
 
 @app.get("/admin/users")
 async def list_admin_users(
@@ -2016,8 +1928,6 @@ async def delete_admin_user(
             detail="The last active administrator cannot be deleted.",
         )
 
-    # Delete dependent records explicitly, then the user row. No unrelated
-    # tables are touched.
     await db.execute(
         delete(LoginEvent).where(LoginEvent.user_id == user.id)
     )
@@ -2033,9 +1943,6 @@ async def delete_admin_user(
     }
 
 
-# ----------------------------
-# Admin overview and analytics
-# ----------------------------
 
 @app.get("/admin/overview")
 async def get_admin_overview(
@@ -2054,9 +1961,6 @@ async def get_admin_analytics(
     return await analytics_snapshot(db, get_scrapers(), days=days)
 
 
-# ----------------------------
-# Wishlist
-# ----------------------------
 
 @app.get("/api/wishlist")
 async def list_wishlist(
@@ -2145,9 +2049,6 @@ async def remove_wishlist_item(
     return None
 
 
-# ----------------------------
-# Scraper search and settings
-# ----------------------------
 
 @app.get("/api/scrapers")
 async def list_scrapers(

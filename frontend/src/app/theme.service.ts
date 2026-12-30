@@ -17,18 +17,10 @@ export class ThemeService {
     return theme;
   }
 
-  getCurrentTheme(): ThemeMode {
-    return this.theme();
-  }
-
   toggle(): ThemeMode {
     const next: ThemeMode = this.theme() === 'dark' ? 'light' : 'dark';
     this.applyTheme(next, true);
     return next;
-  }
-
-  setTheme(theme: ThemeMode): void {
-    this.applyTheme(theme, true);
   }
 
   private getStoredTheme(): ThemeMode | null {
@@ -50,7 +42,6 @@ export class ThemeService {
       try {
         localStorage.setItem(this.storageKey, theme);
       } catch {
-        // Ignore storage failures; theme still applies for current session.
       }
     }
   }

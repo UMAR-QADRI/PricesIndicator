@@ -97,3 +97,16 @@ assert not rows["naheed"]["enabled"]
 assert rows["mega"]["product_limit"] == 10
 """
     subprocess.run([sys.executable, "-B", "-c", program, str(path)], check=True, timeout=45)
+
+
+def test_registry_listing_matches_settings_response(settings):
+    definitions, _ = settings
+    before = {row["id"]: row for row in registry.get_scrapers()}
+    for definition in definitions:
+        updated = registry.update_scraper_settings(
+            definition.id, enabled=False, cache_days=3, product_limit=7
+        )
+        expected = {**before[definition.id], "enabled": False, "cache_days": 3, "product_limit": 7}
+        assert updated == expected
+        assert next(row for row in registry.get_scrapers() if row["id"] == definition.id) == expected
+        assert before[definition.id]["enabled"] is True

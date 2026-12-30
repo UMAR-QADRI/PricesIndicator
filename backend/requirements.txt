@@ -17,4 +17,3 @@ pytest
 pytest-asyncio
 
 
-# python -m pip install -r requirements.txt

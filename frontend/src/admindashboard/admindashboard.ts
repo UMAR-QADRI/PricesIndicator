@@ -177,7 +177,6 @@ export class AdminDashboard implements OnInit {
     this.loading = true;
     this.errorMessage = '';
 
-    // This endpoint checks the user's role on the backend.
     this.auth.checkAdminAccess().subscribe({
       next: (response) => {
         this.user = response.user;

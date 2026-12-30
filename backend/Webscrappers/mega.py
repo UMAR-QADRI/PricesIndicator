@@ -103,9 +103,6 @@ app.add_middleware(
 )
 
 
-# --------------------------------------------------------------------------- #
-# helpers
-# --------------------------------------------------------------------------- #
 def clean(value):
     if value is None:
         return None
@@ -210,9 +207,6 @@ def looks_blocked(html_text):
     )
 
 
-# --------------------------------------------------------------------------- #
-# fetching
-# --------------------------------------------------------------------------- #
 def _check_status(response, url):
     if response is None:
         return
@@ -326,7 +320,6 @@ def enrich_from_detail(page, product, attempts):
 
     text = clean(soup.get_text(" ", strip=True)) or ""
 
-    # Price block: "Price: 399,999 - PKR 424,999 - PKR Buy Now ..."
     m = re.search(
         r"\bPrice\s*:\s*(.{0,150}?)(?=Buy Now|Order through|Add to Cart|Call us|$)",
         text,
@@ -412,9 +405,6 @@ def fetch_and_parse(keyword, limit, details):
         )
 
 
-# --------------------------------------------------------------------------- #
-# parsing
-# --------------------------------------------------------------------------- #
 def find_card(anchor, pid):
     card = anchor
     node = anchor.parent
@@ -542,9 +532,6 @@ def extract_products(soup, page_url, limit):
     return results
 
 
-# --------------------------------------------------------------------------- #
-# routes
-# --------------------------------------------------------------------------- #
 @app.get("/")
 def root():
     return {

@@ -150,4 +150,24 @@ describe('AdminDashboard', () => {
     component.review();
     expect(component.listingBusy).toBeTrue();
   });
+
+  it('keeps the same scraper switch through both server-confirmed states', () => {
+    const row = { id: 'daraz', name: 'Daraz', enabled: true, available: true, cache_days: 5 };
+    const update = jasmine.createSpy().and.callFake((_id: string, enabled: boolean) =>
+      of({ ...row, enabled })
+    );
+    Object.assign(authStub, { updateScraperStatus: update });
+    component.scrapers = [row];
+    component.setActiveView('scrapers');
+    fixture.detectChanges();
+    const button = fixture.nativeElement.querySelector('[role="switch"]') as HTMLButtonElement;
+    for (const enabled of [false, true]) {
+      button.click();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[role="switch"]')).toBe(button);
+      expect(button.getAttribute('aria-checked')).toBe(String(enabled));
+      expect(button.disabled).toBeFalse();
+    }
+    expect(update.calls.allArgs()).toEqual([['daraz', false], ['daraz', true]]);
+  });
 });

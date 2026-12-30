@@ -1,5 +1,4 @@
 import sys
-
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -10,3 +9,5 @@ from scraper_timeouts import (
     http_timeout_ms,
     navigation_timeout_ms,
 )
+
+__all__ = ["http_timeout_ms", "navigation_timeout_ms"]

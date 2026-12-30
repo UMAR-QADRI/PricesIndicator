@@ -26,7 +26,6 @@ Run:      python telex.py
 import sys
 import asyncio
 
-# On Windows, Playwright needs the Proactor loop to spawn the browser process.
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
@@ -126,7 +125,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["GET"], allow_headers=["*"])
 
 
-# ------------------------------ Helpers ------------------------------
 
 def clean_text(value: Any) -> Optional[str]:
     if value is None or isinstance(value, (dict, list)):
@@ -310,7 +308,6 @@ def blank_product() -> dict[str, Any]:
     }
 
 
-# ------------------------------ JSON-LD ------------------------------
 
 def jsonld_objects(soup: BeautifulSoup) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
@@ -448,7 +445,6 @@ def apply_jsonld(product: dict[str, Any], obj: dict[str, Any]) -> None:
             })
 
 
-# ------------------------------ Network (HTTP first, browser fallback) ------------------------------
 
 async def fetch_json(path: str) -> Optional[Any]:
     url = path if path.startswith("http") else BASE_URL + path
@@ -497,7 +493,6 @@ async def browser_html(url: str, wait_selector: str) -> Optional[str]:
             await page.close()
 
 
-# ------------------------------ Specs from description HTML ------------------------------
 
 def specs_from_html(html: Any) -> tuple[dict[str, str], list[str]]:
     specs: dict[str, str] = {}
@@ -542,7 +537,6 @@ def specs_from_html(html: Any) -> tuple[dict[str, str], list[str]]:
     return specs, highlights[:30]
 
 
-# ------------------------------ Search page parsing ------------------------------
 
 def find_cards(soup: BeautifulSoup) -> tuple[list[str], dict[str, Any]]:
     """Find product links, then climb to the largest ancestor that contains only that one product."""
@@ -679,7 +673,7 @@ async def search_page(keyword: str, page_no: int, diag: list):
     if html is not None:
         products, total, blocked = products_from_html(html)
         diag.append({"url": url, "via": "http", "blocked": blocked, "candidates": len(products)})
-        if products or (page_no > 1 and not blocked):     # empty later page = no more results
+        if products or (page_no > 1 and not blocked):
             return products, total
     html = await browser_html(url, "a[href*='/products/']")
     if not html:
@@ -729,7 +723,6 @@ async def search_products_raw(keyword: str, limit: int, diag: list):
     return (strict or loose)[:limit], len(seen), total_results
 
 
-# ------------------------------ Shopify product JSON (.js) ------------------------------
 
 def minor_units(variants: list[dict[str, Any]], hint: Any) -> bool:
     """Shopify .js usually gives paisa (x100). Detect the unit instead of assuming."""
@@ -845,7 +838,6 @@ def apply_shopify_js(p: dict[str, Any], data: dict[str, Any], hint: Any) -> None
     p["highlights"] = highlights
 
 
-# ------------------------------ Product page HTML ------------------------------
 
 def extract_breadcrumbs(soup: BeautifulSoup) -> list[str]:
     values = all_text(soup, [".breadcrumbs a", "nav[aria-label='Breadcrumb'] a", "nav[aria-label='breadcrumb'] a",
@@ -952,7 +944,7 @@ async def enrich_product(p: dict[str, Any], details: bool) -> None:
             fetch_json(f"/products/{handle}.js"),
             fetch_html(url) if details else asyncio.sleep(0, result=None))
         if not (isinstance(data, dict) and data.get("title")) and not html:
-            html = await browser_html(url, "h1")           # both fast paths failed
+            html = await browser_html(url, "h1")
         if isinstance(data, dict) and data.get("title"):
             apply_shopify_js(p, data, p.get("price"))
         if html:
@@ -975,7 +967,6 @@ def finalize(p: dict[str, Any]) -> None:
         p["reviews"] = "No reviews"
 
 
-# ------------------------------ API ------------------------------
 
 @app.get("/")
 async def root() -> dict[str, Any]:

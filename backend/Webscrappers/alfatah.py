@@ -1,31 +1,4 @@
-# alfatah.py
-# Al-Fatah (alfatah.pk) scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 3.1.0  (FAST build + search returns ONLY products matching the keyword)
-#
-# NOTE: alfatah.pk is a Shopify store, so product data comes from Shopify's own
-# /products/<handle>.js endpoint (fast, reliable) plus the product page HTML.
-# Output attributes are the same as the previous version.
-#
-# What was made faster:
-#   1. One browser is launched once at startup and reused (no launch per request).
-#   2. Search pages and product pages are fetched with plain HTTP (no rendering), in parallel.
-#   3. The description comes from Shopify's product JSON, so the browser (accordion click)
-#      is only opened as a fallback when no description was found.
-#   4. Images / fonts / media / trackers are blocked in the browser.
-#   5. Fixed sleeps and "networkidle" waits removed.
-#   6. Higher concurrency + 5 minute in-memory cache.
-#
-# Search only returns products that really match the keyword: header/menu/footer/
-# recommendation links are ignored, then titles (and brand/tags after scraping) are checked.
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python alfatah.py
 
-# IMPORTANT: Windows event-loop policy must be configured before
-# importing or starting Playwright or Uvicorn.
 import sys
 import asyncio
 
@@ -55,8 +28,6 @@ except ModuleNotFoundError:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("scraper")
 
-# Set HTTP_FAST=0 (environment variable) to force the slower real-browser path everywhere,
-# e.g. if the site blocks plain HTTP requests.
 HTTP_FAST = os.environ.get("HTTP_FAST", "1") != "0"
 BLOCK_MARKERS = ("just a moment", "cf-chl", "attention required", "access denied", "captcha", "enable javascript and cookies")
 
@@ -64,10 +35,10 @@ BASE_URL = "https://alfatah.pk"
 NAVIGATION_TIMEOUT = navigation_timeout_ms()
 HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
-SEARCH_WAVE = 4                 # search pages fetched in parallel
-MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel
-MAX_BROWSER_PAGES = 5           # real browser tabs in parallel (fallbacks only)
-CACHE_TTL = 300                 # seconds
+SEARCH_WAVE = 4
+MAX_CONCURRENT_PRODUCTS = 12
+MAX_BROWSER_PAGES = 5
+CACHE_TTL = 300
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
@@ -124,7 +95,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
 
-# ----------------------------- Network helpers -----------------------------
 async def http_get(url, timeout=HTTP_TIMEOUT):
     """Fast plain HTTP GET through the browser's own network stack (same cookies/UA, no rendering).
     Returns None when blocked / failed so callers fall back to the real browser."""
@@ -170,9 +140,6 @@ async def render_html(url, wait_selector=None, wait_ms=4000):
             await page.close()
 
 
-# ---------------------------------------------------------
-# GENERAL HELPERS
-# ---------------------------------------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -270,9 +237,6 @@ def extract_image(soup):
     return None
 
 
-# ---------------------------------------------------------
-# KEYWORD RELEVANCE
-# ---------------------------------------------------------
 def normalize_for_match(value):
     return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
 
@@ -289,9 +253,6 @@ def text_matches_keyword(text, keyword):
     return bool(tokens) and all(t in haystack for t in tokens)
 
 
-# ---------------------------------------------------------
-# PRODUCT JSON-LD
-# ---------------------------------------------------------
 def extract_json_ld(soup):
     output = []
     for script in soup.select('script[type="application/ld+json"]'):
@@ -344,9 +305,6 @@ def extract_meta_price(soup):
     return None
 
 
-# ---------------------------------------------------------
-# SEARCH RESULTS
-# ---------------------------------------------------------
 def rs_amounts(text):
     return [price_to_integer(m) for m in re.findall(r"(?:Rs\.?|PKR|₨)\s*([\d,]+(?:\.\d+)?)", text or "", re.I)
             if price_to_integer(m) is not None]
@@ -386,7 +344,6 @@ def parse_cards(scope, page_url):
         url = f"{BASE_URL}/products/{handle}"
         if url in found:
             continue
-        # climb to the card that holds the price, but never into a block holding several products
         card = link
         for _ in range(6):
             if rs_amounts(card.get_text(" ", strip=True)):
@@ -422,7 +379,7 @@ def parse_cards(scope, page_url):
 
 def extract_search_products(html, page_url):
     items = parse_cards(search_results_scope(BeautifulSoup(html, "html.parser")), page_url)
-    if not items:  # theme with unusual markup: look at the whole page (relevance is filtered later)
+    if not items:
         items = parse_cards(BeautifulSoup(html, "html.parser"), page_url)
     return items
 
@@ -435,7 +392,7 @@ async def fetch_search_items(keyword, number, allow_render=False):
     url = search_url_for(keyword, number)
     html = await http_get(url)
     items = extract_search_products(html, url) if html else []
-    if not items and (allow_render or html is None):  # html None = plain HTTP failed/blocked
+    if not items and (allow_render or html is None):
         html = await render_html(url, wait_selector="a[href*='/products/']", wait_ms=5000)
         items = extract_search_products(html, url) if html else []
     return html, items
@@ -478,9 +435,9 @@ async def scrape_search_pages(keyword, limit):
         strict_before = len(strict)
         results = await asyncio.gather(*[fetch_search_items(keyword, n) for n in wave])
         if not sum(absorb(items) for _, items in results):
-            break  # pages ended / repeated
+            break
         if strict and len(strict) == strict_before:
-            break  # a whole wave without a single relevant product -> relevance exhausted
+            break
         next_page += len(wave)
 
     log.info("search '%s': %d matching, %d other results", keyword, len(strict), len(maybe))
@@ -489,9 +446,6 @@ async def scrape_search_pages(keyword, limit):
     return list(maybe.values())[:limit]
 
 
-# ---------------------------------------------------------
-# DESCRIPTION EXTRACTION
-# ---------------------------------------------------------
 DESCRIPTION_XPATH = ("/html[1]/body[1]/main[1]/div[2]/div[1]/div[1]/div[2]/"
                      "div[4]/div[1]/h2[1]/button[1]")
 
@@ -600,9 +554,6 @@ async def get_description(page):
         return None
 
 
-# ---------------------------------------------------------
-# PRODUCT DETAIL SCRAPER
-# ---------------------------------------------------------
 def normalize_shopify(data):
     if not isinstance(data, dict):
         return {}
@@ -643,7 +594,7 @@ def api_price(api):
     value = variant.get("price")
     if value is None:
         return None
-    if api.get("_ext") == ".js":  # minor units (paise)
+    if api.get("_ext") == ".js":
         return price_to_integer(value, already_rupees=False)
     return price_to_integer(value, already_rupees=True)
 
@@ -686,7 +637,6 @@ async def scrape_product(item, semaphore):
 
             description = tidy_description(api.get("description")) or (description_from_soup(soup) if soup else None)
             if soup is None or not description:
-                # slow path: real browser (blocked HTTP, or description only in the rendered accordion)
                 rendered, browser_description = await render_product(url, need_description=not description)
                 if rendered:
                     html = rendered
@@ -743,9 +693,6 @@ async def scrape_product(item, semaphore):
         return product
 
 
-# ---------------------------------------------------------
-# API ROUTES
-# ---------------------------------------------------------
 @app.get("/")
 async def home():
     return {"name": "Al-Fatah Product Scraper", "version": "3.1.0", "status": "running",
@@ -776,7 +723,6 @@ async def search_products(keyword: str = Query(..., min_length=1), limit: int = 
             result["_match_text"] = item.get("title") or ""
         match_text = result.pop("_match_text", None) or result.get("title") or ""
         result.pop("_error", None)
-        # Final relevance check: keep only products that really match the search.
         if text_matches_keyword(match_text, keyword):
             products.append(result)
     response = {"keyword": keyword, "requested_limit": limit, "count": len(products), "products": products}
@@ -804,6 +750,4 @@ async def get_product(url: str = Query(None), handle: str = Query(None)):
 if __name__ == "__main__":
     import uvicorn
 
-    # Running Uvicorn in this process ensures the Windows event-loop
-    # policy configured at the top of this file is applied.
     uvicorn.run(app, host="127.0.0.1", port=8000, reload=False, workers=1)

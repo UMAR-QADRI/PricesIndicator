@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, HostListener, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   AuthServ,
   AuthUser,
@@ -73,7 +73,6 @@ export class UserDashboard implements OnInit, OnDestroy {
     { value: 'general', label: 'General / Other' }
   ];
   lastKeyword = '';
-  lastCategoryLabel = '';
   readonly missingLogos = new Set<string>();
   searchedMarketplaces: ScraperMarketplace[] = [];
   searching = false;
@@ -83,7 +82,6 @@ export class UserDashboard implements OnInit, OnDestroy {
   emptyScrapers: ScraperInfo[] = [];
   errorGroups: ScraperErrorGroup[] = [];
   scraperStatuses: Record<string, string> = {};
-  scraperDurations: Record<string, number> = {};
   selectedProduct: ScraperProduct | null = null;
   selectedScraperName = '';
   selectedProductSections: DetailSection[] = [];
@@ -113,7 +111,6 @@ export class UserDashboard implements OnInit, OnDestroy {
   filterDraftTargetBudget: number | null = null;
   wishlistItems: WishlistItem[] = [];
   wishlistOpen = false;
-  viewMode: 'dashboard' | 'wishlist' = 'dashboard';
   wishlistLoading = false;
   wishlistError = '';
   private wishlistBusyKeys = new Set<string>();
@@ -121,8 +118,7 @@ export class UserDashboard implements OnInit, OnDestroy {
 
   constructor(
     private auth: AuthServ,
-    private router: Router,
-    private route: ActivatedRoute
+    private router: Router
   ) {}
 
   ngOnInit(): void {
@@ -261,13 +257,6 @@ export class UserDashboard implements OnInit, OnDestroy {
     return this.filterDraftScraperIds.includes(scraperId);
   }
 
-  get allDraftScrapersSelected(): boolean {
-    return (
-      this.scrapers.length > 0 &&
-      this.filterDraftScraperIds.length === this.scrapers.length
-    );
-  }
-
   selectAllDraftScrapers(): void {
     this.filterDraftScraperIds = this.scrapers.map((scraper) => scraper.id);
   }
@@ -298,14 +287,10 @@ export class UserDashboard implements OnInit, OnDestroy {
     this.hasSearched = true;
     this.comparisonKey = '';
     this.lastKeyword = keyword;
-    this.lastCategoryLabel = this.categoryOptions.find(
-      (option) => option.value === this.category
-    )?.label ?? 'Auto Detect';
     this.resultGroups = [];
     this.emptyScrapers = [];
     this.errorGroups = [];
     this.scraperStatuses = {};
-    this.scraperDurations = {};
     this.searchedMarketplaces = [];
     this.filtersOpen = false;
     this.clearSelectedProduct();
@@ -326,9 +311,7 @@ export class UserDashboard implements OnInit, OnDestroy {
           : selectedScrapers;
 
         this.searchedMarketplaces = response.marketplaces ?? [];
-        this.lastCategoryLabel = response.category_label ?? this.lastCategoryLabel;
         this.scraperStatuses = { ...(response.statuses ?? {}) };
-        this.scraperDurations = { ...(response.durations ?? {}) };
         this.resultGroups = marketplaces
           .map((scraper) => ({
             scraper,
@@ -541,7 +524,6 @@ export class UserDashboard implements OnInit, OnDestroy {
     }
 
     if (this.order !== 'default') {
-      // Each run retains its source heading even when stores interleave.
       const ordered = groups.flatMap(({scraper, products}) => products.map(product => ({scraper, product})));
       ordered.sort((a, b) => {
         const x = this.productPriceValue(a.product);
@@ -820,10 +802,6 @@ export class UserDashboard implements OnInit, OnDestroy {
     return this.wishlistItems.some((item) => item.product_key === key);
   }
 
-  isWishlistBusy(product: ScraperProduct): boolean {
-    return this.wishlistBusyKeys.has(this.wishlistProductKey(product));
-  }
-
   private syncLocalWishlist(): void {
     this.auth.writeLocalWishlist(
       this.wishlistItems.map((item) => this.wishlistLocalEntry(item))
@@ -975,16 +953,6 @@ export class UserDashboard implements OnInit, OnDestroy {
 
   wishlistUrl(item: WishlistItem): string {
     return item.product_url || this.productUrl(item.product_data);
-  }
-
-  durationLabel(seconds: number | undefined): string {
-    if (seconds === undefined || !Number.isFinite(seconds)) {
-      return '';
-    }
-    if (seconds < 1) {
-      return `${Math.round(seconds * 1000)}ms`;
-    }
-    return `${seconds.toFixed(1)}s`;
   }
 
   isFailedStatus(status: string): boolean {
@@ -1538,32 +1506,6 @@ export class UserDashboard implements OnInit, OnDestroy {
 
   productDescriptionText(product: ScraperProduct): string {
     return this.productDescription(product) || 'Description unavailable';
-  }
-
-  productAttributes(product: ScraperProduct): DetailEntry[] {
-    const excluded = new Set([
-      'title', 'name', 'product_name', 'price', 'current_price', 'original_price',
-      'discount', 'discount_percentage', 'currency', 'image', 'images',
-      'product_image', 'additional_images', 'product_url', 'url', 'link',
-      'platform', 'website', 'source', 'store', 'marketplace_name', 'scraper_name',
-      'brand', 'model', 'model_name', 'category', 'product_type', 'variant',
-      'specifications', 'specs', 'description', 'reviews', 'review_details',
-      'customer_reviews', 'rating', 'review_count', 'rating_count', 'availability',
-      'stock_status', 'stock', 'seller', 'seller_name', 'vendor', 'sku',
-      'last_fetched_at', 'updated_at', 'price_timestamp', 'source_title',
-      'source_price', 'source_original_price', 'source_discount', 'source'
-    ]);
-
-    return Object.keys(product)
-      .filter((key) => !excluded.has(key.toLowerCase()))
-      .filter((key) => this.hasValue(product[key]))
-      .slice(0, 16)
-      .map((key) => ({
-        key,
-        label: this.labelForKey(key),
-        kind: this.valueKind(key, product[key]),
-        value: product[key]
-      }));
   }
 
   isOverviewKey(key: string): boolean {

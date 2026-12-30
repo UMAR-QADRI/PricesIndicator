@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -35,8 +35,8 @@ WEBSCRAPERS_DIR = BACKEND_DIR / "Webscrappers"
 SETTINGS_PATH = BACKEND_DIR / "scraper_settings.json"
 
 DEFAULT_LIMIT = 10
-MAX_LIMIT = 10  # Legacy client request bound
-MAX_PRODUCT_LIMIT = 100  # All eleven adapter signatures support 1..100
+MAX_LIMIT = 10
+MAX_PRODUCT_LIMIT = 100
 DEFAULT_CACHE_DAYS = 15
 MAX_CACHE_DAYS = 3650
 MAX_CONCURRENT_SCRAPERS = max_concurrent_scrapers()
@@ -232,23 +232,7 @@ def get_scrapers() -> list[dict[str, Any]]:
     initialize_registry()
 
     with _settings_lock:
-        enabled = dict(_enabled)
-        cache_days = dict(_cache_days)
-        limits = dict(_product_limits)
-
-    return [
-        {
-            "id": scraper.definition.id,
-            "name": scraper.definition.name,
-            "enabled": enabled.get(scraper.definition.id, True),
-            "available": scraper.callable is not None,
-            "product_limit": limits.get(scraper.definition.id, DEFAULT_LIMIT),
-            "cache_days": cache_days.get(
-                scraper.definition.id, DEFAULT_CACHE_DAYS
-            ),
-        }
-        for scraper in _loaded.values()
-    ]
+        return [_scraper_info(scraper) for scraper in _loaded.values()]
 
 
 def _normalize_cache_days(value: Any) -> int:
@@ -629,7 +613,6 @@ def _valid_limit(value: Any) -> bool:
 
 
 def effective_limit(configured: int, requested: int) -> int:
-    # Existing clients always send 10. Smaller explicit requests still narrow results.
     return configured if requested == DEFAULT_LIMIT else min(configured, requested)
 
 
@@ -877,10 +860,8 @@ def _build_call_args(
         elif name == "diag":
             kwargs[name] = []
         elif not has_default:
-            # Avoid guessing unknown required params; fallback to keyword/limit only.
             pass
 
-    # If signature accepts keyword/limit positionally without names matching, fallback.
     if "keyword" not in kwargs and params:
         first = params[0]
         if first.name not in {"self", "cls"} and first.kind in (
@@ -899,7 +880,6 @@ def _ensure_module_runtime(module: Any) -> str:
     with _state_lock:
         if module_name in _module_state_ready:
             return
-    # Sync runtime init is only a fallback for sync scrapers without STATE browser needs.
     state = getattr(module, "STATE", None)
     if isinstance(state, dict):
         for sem_name, default in (
@@ -1135,7 +1115,6 @@ def _normalize_product(definition: ScraperDefinition, item: Any) -> Any:
 
     for key in ("reviews", "review_details", "specifications", "highlights", "variants", "breadcrumbs"):
         if key in product and product[key] is None:
-            # Preserve key presence but avoid null-only UI edge cases; keep empty container where sensible.
             if key in {"reviews", "review_details", "highlights", "variants", "breadcrumbs"}:
                 product[key] = []
 

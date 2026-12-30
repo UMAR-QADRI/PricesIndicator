@@ -94,25 +94,6 @@ img { display: block; }
 .pi-app-shell .pi-product-card h3 { font-size: var(--pi-font-product-title); }
 .pi-app-shell .pi-description-text { font-size: var(--pi-font-small); }
 
-.pi-app-bg {
-  min-height: 100vh;
-  background: var(--pi-bg);
-  color: var(--pi-text);
-}
-
-.pi-card {
-  background: var(--pi-surface);
-  border: 1px solid var(--pi-border);
-  border-radius: var(--pi-radius);
-  box-shadow: var(--pi-shadow-soft);
-}
-
-.pi-card-flat {
-  background: var(--pi-surface);
-  border: 1px solid var(--pi-border);
-  border-radius: var(--pi-radius);
-}
-
 .pi-input {
   width: 100%;
   border: 1px solid var(--pi-border);
@@ -151,17 +132,6 @@ img { display: block; }
 .pi-btn-primary:hover:not(:disabled) { filter: brightness(0.96); }
 .pi-btn-primary:active:not(:disabled) { transform: translateY(1px); }
 .pi-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-
-.pi-btn-secondary {
-  border: 1px solid var(--pi-border);
-  background: transparent;
-  color: var(--pi-text);
-  border-radius: 10px;
-  padding: 0.78rem 1rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pi-btn-secondary:hover:not(:disabled) { background: var(--pi-accent-soft); }
 
 .pi-muted { color: var(--pi-muted); }
 .pi-error {
@@ -229,33 +199,6 @@ img { display: block; }
   transform: translateX(calc(5.5rem - 1.8rem - 0.85rem));
 }
 
-.pi-header {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  backdrop-filter: blur(8px);
-  background: var(--pi-header);
-  border-bottom: 1px solid var(--pi-border);
-}
-
-.pi-badge {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  padding: 0.25rem 0.6rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  border: 1px solid var(--pi-border);
-  background: var(--pi-surface-alt);
-  color: var(--pi-muted);
-}
-
-.pi-table-wrap { overflow-x: auto; }
-.pi-table { width: 100%; border-collapse: collapse; }
-.pi-table th, .pi-table td { padding: 0.85rem 0.75rem; text-align: left; border-bottom: 1px solid var(--pi-border); vertical-align: middle; }
-.pi-table th { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--pi-muted); font-weight: 700; }
-.pi-table tr:hover td { background: color-mix(in srgb, var(--pi-accent-soft) 45%, transparent); }
-
 @keyframes pi-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pi-panel-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .pi-modal-backdrop { animation: pi-fade-in 180ms ease-out; }
@@ -264,8 +207,6 @@ img { display: block; }
   .pi-modal-backdrop, .pi-modal-panel { animation: none; }
 }
 
-
-/* Compatibility layer: remap existing hardcoded dashboard/auth utility classes to theme tokens */
 html[data-theme='light'] .bg-\[\#071426\],
 html[data-theme='light'] .bg-\[\#061224\],
 html[data-theme='light'] .bg-\[\#0a1930\],
@@ -311,7 +252,6 @@ html[data-theme='light'] .focus\:ring-amber-400\/20:focus,
 html[data-theme='light'] .focus\:ring-amber-400\/30:focus,
 html[data-theme='light'] .focus\:ring-amber-400\/40:focus { box-shadow: 0 0 0 3px var(--pi-accent-soft) !important; }
 
-/* Dark mode: ensure exact obsidian/mint palette when existing classes are used */
 html[data-theme='dark'] .bg-\[\#071426\],
 html[data-theme='dark'] .bg-\[\#061224\],
 html[data-theme='dark'] .bg-\[\#0a1930\],
@@ -352,16 +292,9 @@ html[data-theme='dark'] .focus\:ring-amber-400\/20:focus,
 html[data-theme='dark'] .focus\:ring-amber-400\/30:focus,
 html[data-theme='dark'] .focus\:ring-amber-400\/40:focus { box-shadow: 0 0 0 3px rgba(74,222,128,0.12) !important; }
 
-/* Shared component primitives for redesigned auth pages */
 .pi-page { min-height: 100vh; background: var(--pi-bg); color: var(--pi-text); }
 .pi-surface { background: var(--pi-surface); border: 1px solid var(--pi-border); border-radius: var(--pi-radius); box-shadow: var(--pi-shadow-soft); }
-.pi-brand-mark { display:flex; align-items:center; gap:10px; color: var(--pi-text); text-decoration:none; }
-.pi-brand-mark img { width: 38px; height: 38px; object-fit: contain; }
-.pi-brand-mark span { font-weight: 700; font-size: 1.1rem; letter-spacing: -0.01em; }
-.pi-brand-mark span b { color: var(--pi-primary); font-weight: 700; }
 
-
-/* Auth secondary pages (OTP / password reset) design system */
 .pi-secondary-auth .bg-\[\#071426\] { background: var(--pi-bg) !important; }
 .pi-secondary-auth .bg-\[\#10213A\] { background: var(--pi-surface) !important; border: 1px solid var(--pi-border) !important; }
 .pi-secondary-auth .border-slate-700\/70 { border-color: var(--pi-border) !important; }
@@ -399,19 +332,13 @@ html[data-theme='dark'] .focus\:ring-amber-400\/40:focus { box-shadow: 0 0 0 3px
 .pi-secondary-auth .rounded-3xl { border-radius: var(--pi-radius) !important; }
 .pi-secondary-auth .uppercase.tracking-\[0\.3em\] { letter-spacing: 0.12em !important; }
 
-
-/* Dashboard redesign surface refinements (non-breaking, visual only) */
 .pi-app-shell { background: var(--pi-bg); color: var(--pi-text); min-height: 100vh; }
 .pi-page-header {
   background: var(--pi-header);
   border-bottom: 1px solid var(--pi-border);
 }
-.pi-page-title { color: var(--pi-text); font-weight: 700; letter-spacing: -0.02em; }
 .pi-page-subtitle { color: var(--pi-muted); }
-.pi-stat-card { background: var(--pi-surface); border: 1px solid var(--pi-border); border-radius: var(--pi-radius); box-shadow: var(--pi-shadow-soft); }
 .pi-stat-label { color: var(--pi-muted); font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
-.pi-stat-value { color: var(--pi-text); font-size: 1.7rem; font-weight: 700; line-height: 1.2; }
-.pi-accent-text { color: var(--pi-accent); }
 .pi-chart-surface { background: var(--pi-surface); border: 1px solid var(--pi-border); border-radius: var(--pi-radius); }
 .pi-chip { border: 1px solid var(--pi-border); background: var(--pi-surface-alt); color: var(--pi-muted); border-radius: 999px; font-size: 0.74rem; font-weight: 700; padding: 0.2rem 0.55rem; }
 .pi-product-card { background: var(--pi-surface); border: 1px solid var(--pi-border); border-radius: var(--pi-radius); box-shadow: var(--pi-shadow-soft); transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease; }
@@ -424,7 +351,6 @@ html[data-theme='dark'] .focus\:ring-amber-400\/40:focus { box-shadow: 0 0 0 3px
 .pi-price-down { color: var(--pi-success); font-weight: 700; }
 .pi-price-up { color: var(--pi-danger); font-weight: 700; }
 
-/* Dashboard theme-normalization fallback for utility classes used throughout existing templates */
 html[data-theme='light'] .bg-\[\#071426\],
 html[data-theme='light'] .bg-\[\#0b1a2f\],
 html[data-theme='light'] .bg-\[\#0c1d33\],

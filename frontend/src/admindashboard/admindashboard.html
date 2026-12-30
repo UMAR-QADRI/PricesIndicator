@@ -1,6 +1,5 @@
 
 <div class="pi-app-shell min-h-screen">
-  <!-- Header -->
   <header class="pi-page-header sticky top-0 z-30">
     <div class="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
       <a routerLink="/dashboard" class="flex min-w-0 items-center gap-3">
@@ -35,12 +34,7 @@
 
   <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
 
-    <!-- Page heading -->
     <section class="border-b border-white/10 pb-6">
-      <!-- <div class="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-amber-400">
-        <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-        Administrator workspace
-      </div> -->
 
       <h1 class="mt-3 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
         Admin dashboard
@@ -121,7 +115,6 @@
         <button *ngIf="moreListings" [disabled]="listingBusy" (click)="review(listingOffset+25)">Next</button></div>
     </section>
 
-    <!-- Access verification -->
     <div
       *ngIf="loading"
       role="status"
@@ -150,7 +143,6 @@
       </button>
     </div>
 
-    <!-- Overview -->
     <section *ngIf="user && !loading && activeView === 'overview'" class="mt-6">
       <div *ngIf="overviewLoading" role="status" class="flex items-center gap-3 rounded-xl border border-white/10 bg-[#0c1d33] p-4 text-sm text-slate-300">
         <svg class="h-5 w-5 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none">
@@ -202,7 +194,6 @@
       </div>
     </section>
 
-    <!-- Administrator details -->
     <section *ngIf="user && !loading && activeView === 'overview'" class="mt-6 grid gap-5 lg:grid-cols-[1.6fr_1fr]">
 
       <article class="min-w-0 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6">
@@ -247,8 +238,6 @@
                 class="inline-flex items-center gap-2 text-sm"
                 [ngClass]="user.email_verified ? 'text-emerald-300' : 'text-amber-300'"
               >
-                <!-- <span class="h-2 w-2 rounded-full"
-                  [ngClass]="user.email_verified ? 'bg-emerald-400' : 'bg-amber-400'"></span> -->
                 {{ user.email_verified ? 'Verified' : 'Not verified' }}
               </span>
             </dd>
@@ -282,7 +271,6 @@
       </aside>
     </section>
 
-    <!-- Scraper management -->
     <section *ngIf="user && !loading && activeView === 'scrapers'" class="mt-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
@@ -481,7 +469,6 @@
       </div>
     </section>
 
-    <!-- Analytics -->
     <section *ngIf="user && !loading && activeView === 'analytics'" class="mt-6">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
@@ -741,14 +728,10 @@
       </ng-container>
     </section>
 
-    <!-- User management -->
     <section *ngIf="user && !loading && activeView === 'users'" class="mt-6">
 
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <!-- <p class="text-xs font-semibold uppercase tracking-widest text-amber-400">
-            Accounts
-          </p> -->
           <h2 class="mt-2 text-xl font-semibold text-white sm:text-2xl">
             User management
           </h2>
@@ -778,7 +761,6 @@
         </div>
       </div>
 
-      <!-- Feedback -->
       <div
         *ngIf="successMessage"
         role="status"
@@ -795,7 +777,6 @@
         {{ actionError || usersError }}
       </div>
 
-      <!-- Search and filters -->
       <div class="mt-5 rounded-xl border border-white/10 bg-[#0c1d33] p-4 sm:p-5">
         <form (ngSubmit)="onSearchSubmit()" class="grid gap-3 md:grid-cols-[minmax(0,1fr)_180px_auto]">
 
@@ -857,7 +838,6 @@
         </form>
       </div>
 
-      <!-- Loading users -->
       <div
         *ngIf="usersLoading"
         role="status"
@@ -871,7 +851,6 @@
         Loading registered accounts...
       </div>
 
-      <!-- Empty state -->
       <div
         *ngIf="!usersLoading && users.length === 0"
         class="mt-4 rounded-xl border border-white/10 bg-[#0c1d33] px-5 py-12 text-center"
@@ -892,7 +871,6 @@
         </button>
       </div>
 
-      <!-- MOBILE: individual user cards; no horizontal table scrolling -->
       <div *ngIf="!usersLoading && users.length > 0" class="mt-4 grid gap-3 md:hidden">
         <article
           *ngFor="let member of users"
@@ -968,7 +946,6 @@
             </div>
           </div>
 
-          <!-- Card actions -->
           <div class="mt-4 grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -1010,7 +987,6 @@
         </article>
       </div>
 
-      <!-- DESKTOP: compact table -->
       <div
         *ngIf="!usersLoading && users.length > 0"
         class="mt-4 hidden overflow-hidden rounded-xl border border-white/10 bg-[#0c1d33] md:block"
@@ -1112,7 +1088,6 @@
         </div>
       </div>
 
-      <!-- Pagination -->
       <div
         *ngIf="!usersLoading && users.length > 0"
         class="mt-4 flex flex-col gap-3 rounded-xl border border-white/10 bg-[#0c1d33] p-4 sm:flex-row sm:items-center sm:justify-between"
@@ -1147,7 +1122,6 @@
       </div>
     </section>
 
-    <!-- Edit user dialog -->
     <div
       *ngIf="editUser"
       role="dialog"
@@ -1213,7 +1187,6 @@
       </div>
     </div>
 
-    <!-- Delete confirmation dialog -->
     <div
       *ngIf="deleteUser"
       role="dialog"
@@ -1256,7 +1229,6 @@
       </div>
     </div>
 
-    <!-- User details dialog -->
     <div
       *ngIf="detailsUser"
       role="dialog"
@@ -1321,7 +1293,6 @@
           </div>
         </div>
 
-        <!-- Login history -->
         <div class="mt-6">
           <div class="flex items-center justify-between gap-3">
             <h3 class="font-semibold text-white">Login history</h3>
@@ -1372,7 +1343,6 @@
       </div>
     </div>
 
-    <!-- Footer -->
     <footer class="mt-10 flex flex-col gap-2 border-t border-white/10 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
       <span>Prices Indicator · Administration</span>
       <span>Account management</span>

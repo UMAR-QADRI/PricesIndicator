@@ -1,4 +1,5 @@
 import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 
 import { AuthServ } from './auth-serv';
@@ -8,7 +9,7 @@ describe('AuthServ', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [provideHttpClient()]
+      providers: [provideHttpClient(), provideHttpClientTesting()]
     });
     service = TestBed.inject(AuthServ);
   });
@@ -29,5 +30,19 @@ describe('AuthServ', () => {
     expect(sessionStorage.getItem('otp_challenge_id')).toBeNull();
     expect(sessionStorage.getItem('otp_email')).toBeNull();
     expect(sessionStorage.getItem('otp_resend_available_at')).toBeNull();
+  });
+
+  it('sends the selected stores, default limit and session to search', () => {
+    const http = TestBed.inject(HttpTestingController);
+    spyOn(service, 'getToken').and.returnValue('test-session');
+    service.searchScrapers('HP Laptop', ['daraz', 'mega']).subscribe();
+    const req = http.expectOne(r => r.url.endsWith('/api/scrapers/search'));
+    expect(req.request.method).toBe('POST');
+    expect(req.request.headers.get('Authorization')).toBe('Bearer test-session');
+    expect(req.request.body).toEqual({
+      keyword: 'HP Laptop', scrapers: ['daraz', 'mega'], category: 'auto', limit: 10
+    });
+    req.flush({ results: {} });
+    http.verify();
   });
 });

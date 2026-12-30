@@ -1,22 +1,3 @@
-# shophive.py
-# Shophive (shophive.com) scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 1.1.0  (FAST build + search returns ONLY products matching the keyword)
-#
-# What was made faster:
-#   1. One browser is launched once at startup and reused (no launch per request).
-#   2. Search pages and product pages are fetched with plain HTTP (no rendering), in parallel.
-#   3. The real browser is opened ONLY when reviews must be loaded by JS (Magento review tab),
-#      and products with 0 reviews skip it completely.
-#   4. Images / fonts / media / trackers are blocked in the browser.
-#   5. Fixed sleeps and "networkidle" waits replaced by wait-for-selector.
-#   6. Higher concurrency + 5 minute in-memory cache.
-#   7. Optional include_reviews=false for the fastest possible results.
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python shophive.py
 
 import sys
 import asyncio
@@ -29,8 +10,6 @@ import os
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("scraper")
 
-# Set HTTP_FAST=0 (environment variable) to force the slower real-browser path everywhere,
-# e.g. if the site blocks plain HTTP requests.
 HTTP_FAST = os.environ.get("HTTP_FAST", "1") != "0"
 BLOCK_MARKERS = ("just a moment", "cf-chl", "attention required", "access denied", "captcha", "enable javascript and cookies")
 
@@ -57,11 +36,11 @@ PLATFORM = "shophive"
 NAVIGATION_TIMEOUT = navigation_timeout_ms()
 HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
-SEARCH_WAVE = 4                 # search pages fetched in parallel
-MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel
-MAX_BROWSER_PAGES = 5           # real browser tabs in parallel (only for JS reviews)
+SEARCH_WAVE = 4
+MAX_CONCURRENT_PRODUCTS = 12
+MAX_BROWSER_PAGES = 5
 MAX_REVIEWS = 100
-CACHE_TTL = 300                 # seconds
+CACHE_TTL = 300
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
@@ -118,7 +97,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
 
-# ----------------------------- Network helpers -----------------------------
 async def http_get(url, timeout=HTTP_TIMEOUT):
     """Fast plain HTTP GET through the browser's own network stack (same cookies/UA, no rendering).
     Returns None when blocked / failed so callers fall back to the real browser."""
@@ -163,7 +141,6 @@ async def render_html(url, wait_selector=None, wait_ms=4000):
             await page.close()
 
 
-# ----------------------------- General helpers -----------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -259,7 +236,6 @@ def visible_text(html):
     return soup.get_text(" ", strip=True)
 
 
-# ----------------------------- JSON extraction -----------------------------
 def walk_json(value):
     out = []
     if isinstance(value, dict):
@@ -335,7 +311,6 @@ def schema_rating(schema):
     return rating, count
 
 
-# --------------------------------- Prices ----------------------------------
 def main_scope(soup):
     """Product price block, so related/upsell products on the page are ignored."""
     return soup.select_one(".product-info-main, .product-info-price, .product-main") or soup
@@ -421,7 +396,6 @@ def extract_discount(soup, text=""):
     return f"{match.group(1)}% OFF" if match else None
 
 
-# ---------------------------- Ratings / reviews ----------------------------
 def magento_rating_from_node(node):
     """Magento stars: <div class="rating-result" title="80%"><span style="width:80%">."""
     if node is None:
@@ -650,7 +624,6 @@ def reviews_need_browser(soup, text, schema):
     if count == 0:
         return False
     if count is None:
-        # no sign of any review section at all -> nothing to load
         return bool(soup.select_one("#reviews, #product-review-container, .reviews-actions, "
                                     "#tab-label-reviews-title, [class*='review-list']"))
     return True
@@ -716,7 +689,6 @@ async def render_with_reviews(url):
             await page.close()
 
 
-# --------------------------- Product data helpers --------------------------
 def extract_image(soup, page_url, schema=None):
     if schema:
         value = schema.get("image")
@@ -761,7 +733,6 @@ def extract_availability(soup, schema):
 
 
 
-# ------------------------- Keyword relevance filter -------------------------
 def normalize_for_match(value):
     return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
 
@@ -778,7 +749,6 @@ def text_matches_keyword(text, keyword):
     return bool(tokens) and all(t in haystack for t in tokens)
 
 
-# ------------------------------ Search logic -------------------------------
 def extract_search_products(html, page_url, keyword=None):
     soup = BeautifulSoup(html, "html.parser")
     found = {}
@@ -826,7 +796,7 @@ async def fetch_search_items(keyword, number, allow_render=False):
     url = search_url_for(keyword, number)
     html = await http_get(url)
     items = extract_search_products(html, url, keyword) if html else []
-    if not items and (allow_render or html is None):  # html None = plain HTTP failed/blocked
+    if not items and (allow_render or html is None):
         html = await render_html(url, wait_selector="li.product-item, .product-item", wait_ms=6000)
         items = extract_search_products(html, url, keyword) if html else []
     return html, items
@@ -877,9 +847,9 @@ async def scrape_search_pages(keyword, limit):
         strict_before = len(strict)
         results = await asyncio.gather(*[fetch_search_items(keyword, n) for n in wave])
         if not sum(absorb(items) for _, items in results):
-            break  # pages repeat / ended
+            break
         if strict and len(strict) == strict_before:
-            break  # a whole wave without a single relevant product -> relevance is exhausted
+            break
         next_page += len(wave)
 
     log.info("search '%s': %d matching, %d other results", keyword, len(strict), len(maybe))
@@ -888,7 +858,6 @@ async def scrape_search_pages(keyword, limit):
     return list(maybe.values())[:limit]
 
 
-# ---------------------------- Product scraping -----------------------------
 async def scrape_product(item, semaphore, include_reviews=True):
     url = clean_url(item.get("url"))
     if not url:
@@ -905,7 +874,6 @@ async def scrape_product(item, semaphore, include_reviews=True):
             soup = BeautifulSoup(html, "html.parser") if html else None
 
             if soup is None:
-                # plain HTTP failed -> full render (with reviews if wanted)
                 html = await (render_with_reviews(url) if include_reviews else render_html(url, "h1", 5000))
                 soup = BeautifulSoup(html or "", "html.parser")
             else:
@@ -964,7 +932,6 @@ async def scrape_product(item, semaphore, include_reviews=True):
         return product
 
 
-# --------------------------------- API -------------------------------------
 @app.get("/")
 async def home():
     return {"name": "Shophive Product Scraper", "version": "1.1.0", "status": "running",
@@ -997,7 +964,6 @@ async def search_products(keyword: str = Query(..., min_length=1), limit: int = 
             result["_match_text"] = item.get("title") or ""
         match_text = result.pop("_match_text", None) or result.get("title") or ""
         result.pop("_error", None)
-        # Final relevance check: keep only products that really match the search.
         if text_matches_keyword(match_text, keyword):
             products.append(result)
     response = {"keyword": keyword, "requested_limit": limit, "count": len(products), "products": products}

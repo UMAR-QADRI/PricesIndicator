@@ -16,7 +16,6 @@ Inbox delivery is only confirmed when you actually receive the test email.
 No layer below can confirm that. Secrets and the OTP are never printed.
 """
 
-import asyncio
 import base64
 import os
 import smtplib
@@ -126,7 +125,6 @@ def check_smtp(to_email: str) -> bool:
     print(f"Provider: smtp ({host}:{port})")
     print(f"Sender address: {from_email}")
 
-    # Layer 1: DNS resolution.
     try:
         addresses = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
         layer("DNS resolution", "PASS", f"{host} resolved")
@@ -134,7 +132,6 @@ def check_smtp(to_email: str) -> bool:
         layer("DNS resolution", "FAIL", f"{type(exc).__name__}")
         return False
 
-    # Layer 2: TCP connect.
     try:
         with socket.create_connection(
             addresses[0][4], timeout=SMTP_TIMEOUT_SECONDS
@@ -149,7 +146,6 @@ def check_smtp(to_email: str) -> bool:
         )
         return False
 
-    # Layer 3: Authentication plus layers 4/5 (sender and provider acceptance).
     message = EmailMessage()
     message["From"] = f"{from_name} <{from_email}>"
     message["To"] = to_email
@@ -217,7 +213,6 @@ def check_smtp(to_email: str) -> bool:
 
 
 def _http_layer_report(url: str, headers: dict, payload: dict) -> bool:
-    # Layer 1: DNS resolution.
     host = httpx.URL(url).host
     try:
         socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
@@ -226,7 +221,6 @@ def _http_layer_report(url: str, headers: dict, payload: dict) -> bool:
         layer("DNS resolution", "FAIL", f"{type(exc).__name__}")
         return False
 
-    # Layer 2: TCP connect is exercised by the HTTPS request below.
     try:
         response = httpx.post(
             url,
@@ -350,7 +344,6 @@ def check_gmail_api(to_email: str) -> bool:
     print("Provider: gmail_api (HTTPS API)")
     print(f"Sender address: {sender_email}")
 
-    # Layer 1: DNS resolution.
     for host in ("oauth2.googleapis.com", "gmail.googleapis.com"):
         try:
             socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
@@ -359,7 +352,6 @@ def check_gmail_api(to_email: str) -> bool:
             layer("DNS resolution", "FAIL", f"{host}: {type(exc).__name__}")
             return False
 
-    # Layer 3a: refresh-token exchange (authentication).
     try:
         token_response = httpx.post(
             "https://oauth2.googleapis.com/token",
@@ -395,7 +387,6 @@ def check_gmail_api(to_email: str) -> bool:
 
     layer("authentication", "PASS", "refresh token exchanged for access token")
 
-    # Layers 4/5: send via Gmail API.
     message = EmailMessage()
     message["From"] = f"{sender_name} <{sender_email}>"
     message["To"] = to_email

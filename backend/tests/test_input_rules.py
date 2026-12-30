@@ -60,7 +60,6 @@ async def test_identical_searches(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auth_transaction(monkeypatch):
-    # Keep all commits inside a test transaction, including login history.
     await engine.dispose()
     async with engine.connect() as connection:
         transaction = await connection.begin()
@@ -110,6 +109,17 @@ async def auth_flow(client, outbox, connection, monkeypatch):
         response = await client.post("/auth/resend-otp", json={"challenge_id": challenge})
         assert response.status_code == 429
     await connection.execute(update(OTPChallenge).where(
+        OTPChallenge.challenge_id == challenge).values(
+            created_at=past - timedelta(seconds=main.OTP_RESEND_COOLDOWN_SECONDS)))
+    original = challenge
+    sent = len(outbox)
+    response = await client.post("/auth/resend-otp", json={"challenge_id": original})
+    assert response.status_code == 200
+    challenge = response.json()["challenge_id"]
+    assert challenge != original and len(outbox) == sent + 1
+    assert (await client.post("/auth/verify-otp", json={
+        "challenge_id": original, "otp": outbox[-2]})).status_code == 400
+    await connection.execute(update(OTPChallenge).where(
         OTPChallenge.challenge_id == challenge).values(expires_at=past))
     verify = {"challenge_id": challenge, "otp": outbox[-1]}
     assert (await client.post("/auth/verify-otp", json=verify)).status_code == 400
@@ -126,7 +136,7 @@ async def auth_flow(client, outbox, connection, monkeypatch):
     verify = {"challenge_id": response.json()["challenge_id"], "otp": outbox[-1]}
     assert (await client.post("/auth/verify-otp", json=verify)).status_code == 200
     assert (await client.post("/auth/signup", json=signup)).status_code == 200
-    assert len(outbox) == 3
+    assert len(outbox) == 4
     login = {"email": email, "password": signup["password"]}
     assert (await client.post("/auth/login", json={**login, "password": "wrong"})).status_code == 401
     token = (await client.post("/auth/login", json=login)).json()["access_token"]
@@ -192,7 +202,6 @@ async def test_first_page_satisfies_limit(source, monkeypatch):
 
     async def fetch(keyword, number, allow_render):
         assert number == 1
-        # An opaque sentinel would fail if parsed as pagination HTML.
         return object(), cards
 
     monkeypatch.setattr(module, "fetch_search_items", fetch)

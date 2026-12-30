@@ -57,15 +57,12 @@ def classify(query, item):
             "network",
         }
     )
-    # A missing title suffix must be independently supplied by the listing.
     for key, val in fields:
         if (
             key in {"storage", "capacity", "size", "variant", "color"}
             and query == title + " " + val
         ):
             title = query
-    # Require the complete model phrase. Only independently recognizable
-    # variant qualifiers may extend it. Short category searches stay uncertain.
     if not (title == query or title.startswith(query + " ")):
         return "different", None
     if len(query.split()) < 2 or not re.search(r"\d", query):
@@ -190,8 +187,6 @@ def keyword_details(query, item):
         identity.add("samsung")
     if (identity - requested) & ACCESSORIES:
         return False, ""
-    # Model suffixes distinguish e.g. Note 14 from Note 14 Pro. Generic
-    # category queries such as HP Laptop can include multiple model families.
     if any(c.isdigit() for c in query):
         if (identity - requested) & MODEL_SUFFIXES:
             return False, ""
@@ -229,8 +224,6 @@ def keyword_details(query, item):
         detail = f"{name.upper() if name in {'ram', 'pta', 'ssd'} else name.capitalize()}: {value}"
         if detail not in details:
             details.append(detail)
-        # Supplement only variant terms. A specification cannot supply a
-        # missing model identifier or turn a different model into a match.
         if name in {
             "storage",
             "capacity",
@@ -251,7 +244,6 @@ def keyword_details(query, item):
         return False, ""
     if "pta" in requested and "non" not in requested and "non pta" in title:
         return False, ""
-    # The full listing title is already rendered above the structured details.
     return True, " | ".join(details)
 
 

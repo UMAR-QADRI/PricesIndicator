@@ -169,7 +169,6 @@ async def upsert_products(
         product.specifications = item["specifications"]
         product.description = item["description"]
         product.attributes = item["attributes"]
-        # Never overwrite a valid stored price with invalid/null scraper data.
         if incoming_current is not None:
             if (not is_new) and price_changed:
                 product.previous_price = old_price
@@ -251,8 +250,6 @@ async def save_normalized_products(
     saved: list[str] = []
     failed: list[dict[str, Any]] = []
 
-    # Bound transactions and acquire row locks in stable order across searches.
-    # Repeated observations retain the original per-item ordering.
     if len(products) > 1:
         for start in range(0, len(products), 25):
             chunk = products[start:start + 25]
@@ -266,7 +263,6 @@ async def save_normalized_products(
                 except Exception:
                     logger.exception("Batch write failed, isolating individual rows")
                 else:
-                    # Never replay a committed batch on a verification failure.
                     try:
                         async with AsyncSessionLocal() as session:
                             result = await session.execute(

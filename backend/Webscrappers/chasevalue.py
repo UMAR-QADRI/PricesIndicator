@@ -1,22 +1,3 @@
-# chasevalue.py
-# Chase Value (chasevalue.pk) scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 1.2.0  (FAST build: same output as 1.1.0, much quicker)
-#
-# What was made faster:
-#   1. One browser is launched once at startup and reused (no 2-3s launch per request).
-#   2. Search pages and product pages are fetched with plain HTTP (no rendering), in parallel.
-#   3. The real browser is opened ONLY when reviews must be rendered by JS (Judge.me etc.),
-#      and products with 0 reviews skip it completely.
-#   4. Images / fonts / media / trackers are blocked in the browser.
-#   5. Fixed sleeps and "networkidle" waits replaced by wait-for-selector.
-#   6. Higher concurrency + 5 minute in-memory cache.
-#   7. Optional include_reviews=false for the fastest possible results.
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python chasevalue.py
 
 import sys
 import asyncio
@@ -47,11 +28,11 @@ PLATFORM = "chasevalue"
 NAVIGATION_TIMEOUT = navigation_timeout_ms()
 HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
-SEARCH_WAVE = 4                 # search pages fetched in parallel
-MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel
-MAX_BROWSER_PAGES = 5           # real browser tabs in parallel (only for JS reviews)
+SEARCH_WAVE = 4
+MAX_CONCURRENT_PRODUCTS = 12
+MAX_BROWSER_PAGES = 5
 MAX_REVIEWS = 100
-CACHE_TTL = 300                 # seconds
+CACHE_TTL = 300
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
@@ -108,7 +89,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
 
-# ----------------------------- Network helpers -----------------------------
 async def http_get(url, timeout=HTTP_TIMEOUT):
     """Fast plain HTTP GET through the browser's own network stack (same cookies/UA, no rendering)."""
     try:
@@ -139,7 +119,6 @@ async def render_html(url, wait_selector=None, wait_ms=4000):
             await page.close()
 
 
-# ----------------------------- General helpers -----------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -236,7 +215,6 @@ def empty_product(url, title=None):
             "review_count": None, "reviews": []}
 
 
-# ----------------------------- JSON extraction -----------------------------
 def walk_json(value):
     out = []
     if isinstance(value, dict):
@@ -312,7 +290,6 @@ def schema_rating(schema):
     return rating, count
 
 
-# --------------------------------- Prices ----------------------------------
 def rs_amounts(text):
     return [price_to_integer(m) for m in re.findall(r"(?:Rs\.?|PKR|₨)\s*([\d,]+(?:\.\d+)?)", text or "", re.I)
             if price_to_integer(m) is not None]
@@ -353,7 +330,6 @@ def extract_discount(node):
     return None
 
 
-# ---------------------------- Ratings / reviews ----------------------------
 def extract_overall_rating(soup):
     rating = count = None
     badge = soup.select_one("[data-average-rating]")
@@ -483,7 +459,6 @@ def merge_reviews(*lists):
     return merged
 
 
-# ------------------------------ Search logic -------------------------------
 def handle_from_url(url):
     match = re.search(r"/products/([^/?#]+)", urlparse(url or "").path)
     return match.group(1) if match else None
@@ -614,7 +589,6 @@ async def scrape_search_pages(keyword, limit):
     return list(maybe.values())[:limit]
 
 
-# ---------------------------- Product scraping -----------------------------
 def shopify_price(value):
     """/products/<h>.js gives minor units (129900 = Rs 1,299); /products/<h>.json gives "1299.00"."""
     if value is None or isinstance(value, bool):
@@ -819,7 +793,6 @@ async def scrape_product(item, semaphore, include_reviews=True):
         return product
 
 
-# --------------------------------- API -------------------------------------
 @app.get("/")
 async def home():
     return {"name": "Chase Value Product Scraper", "version": "1.2.0", "status": "running",

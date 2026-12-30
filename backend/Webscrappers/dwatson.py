@@ -1,22 +1,3 @@
-# dwatson.py
-# D.Watson (dwatson.pk) scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 1.1.0  (FAST build: same output attributes as 1.0.0, much quicker)
-#
-# What was made faster:
-#   1. One browser is launched once at startup and reused (no launch per request).
-#   2. Search pages and product pages are fetched with plain HTTP (no rendering), in parallel.
-#   3. The real browser is opened ONLY when reviews must be loaded by JS (Magento review tab),
-#      and products with 0 reviews skip it completely.
-#   4. Images / fonts / media / trackers are blocked in the browser.
-#   5. Fixed sleeps and "networkidle" waits replaced by wait-for-selector.
-#   6. Higher concurrency + 5 minute in-memory cache.
-#   7. Optional include_reviews=false for the fastest possible results.
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python dwatson.py
 
 import sys
 import asyncio
@@ -46,11 +27,11 @@ PLATFORM = "dwatson"
 NAVIGATION_TIMEOUT = navigation_timeout_ms()
 HTTP_TIMEOUT = http_timeout_ms()
 MAX_SEARCH_PAGES = 20
-SEARCH_WAVE = 4                 # search pages fetched in parallel
-MAX_CONCURRENT_PRODUCTS = 12    # product requests in parallel
-MAX_BROWSER_PAGES = 5           # real browser tabs in parallel (only for JS reviews)
+SEARCH_WAVE = 4
+MAX_CONCURRENT_PRODUCTS = 12
+MAX_BROWSER_PAGES = 5
 MAX_REVIEWS = 100
-CACHE_TTL = 300                 # seconds
+CACHE_TTL = 300
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
@@ -107,7 +88,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
 
-# ----------------------------- Network helpers -----------------------------
 async def http_get(url, timeout=HTTP_TIMEOUT):
     """Fast plain HTTP GET through the browser's own network stack (same cookies/UA, no rendering)."""
     try:
@@ -138,7 +118,6 @@ async def render_html(url, wait_selector=None, wait_ms=4000):
             await page.close()
 
 
-# ----------------------------- General helpers -----------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -234,7 +213,6 @@ def visible_text(html):
     return soup.get_text(" ", strip=True)
 
 
-# ----------------------------- JSON extraction -----------------------------
 def walk_json(value):
     out = []
     if isinstance(value, dict):
@@ -310,7 +288,6 @@ def schema_rating(schema):
     return rating, count
 
 
-# --------------------------------- Prices ----------------------------------
 def main_scope(soup):
     """Product price block, so related/upsell products on the page are ignored."""
     return soup.select_one(".product-info-main, .product-info-price, .product-main") or soup
@@ -396,7 +373,6 @@ def extract_discount(soup, text=""):
     return f"{match.group(1)}% OFF" if match else None
 
 
-# ---------------------------- Ratings / reviews ----------------------------
 def magento_rating_from_node(node):
     """Magento stars: <div class="rating-result" title="80%"><span style="width:80%">."""
     if node is None:
@@ -625,7 +601,6 @@ def reviews_need_browser(soup, text, schema):
     if count == 0:
         return False
     if count is None:
-        # no sign of any review section at all -> nothing to load
         return bool(soup.select_one("#reviews, #product-review-container, .reviews-actions, "
                                     "#tab-label-reviews-title, [class*='review-list']"))
     return True
@@ -691,7 +666,6 @@ async def render_with_reviews(url):
             await page.close()
 
 
-# --------------------------- Product data helpers --------------------------
 def extract_image(soup, page_url, schema=None):
     if schema:
         value = schema.get("image")
@@ -735,7 +709,6 @@ def extract_availability(soup, schema):
     return clean_text(node.get_text(" ", strip=True)) if node else None
 
 
-# ------------------------------ Search logic -------------------------------
 def extract_search_products(html, page_url, keyword=None):
     soup = BeautifulSoup(html, "html.parser")
     found = {}
@@ -831,7 +804,6 @@ async def scrape_search_pages(keyword, limit):
     return list(found.values())[:limit]
 
 
-# ---------------------------- Product scraping -----------------------------
 async def scrape_product(item, semaphore, include_reviews=True):
     url = clean_url(item.get("url"))
     if not url:
@@ -848,7 +820,6 @@ async def scrape_product(item, semaphore, include_reviews=True):
             soup = BeautifulSoup(html, "html.parser") if html else None
 
             if soup is None:
-                # plain HTTP failed -> full render (with reviews if wanted)
                 html = await (render_with_reviews(url) if include_reviews else render_html(url, "h1", 5000))
                 soup = BeautifulSoup(html or "", "html.parser")
             else:
@@ -905,7 +876,6 @@ async def scrape_product(item, semaphore, include_reviews=True):
         return product
 
 
-# --------------------------------- API -------------------------------------
 @app.get("/")
 async def home():
     return {"name": "DWatson Product Scraper", "version": "1.1.0", "status": "running",

@@ -113,7 +113,6 @@ app = FastAPI(title="Shopon.pk Product Search API",
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["GET"], allow_headers=["*"])
 
-# ------------------------------ Helpers ------------------------------
 
 
 def clean_text(value: Any) -> Optional[str]:
@@ -282,7 +281,6 @@ def blank_product() -> dict[str, Any]:
     }
 
 
-# ------------------------------ JSON-LD ------------------------------
 
 
 def jsonld_objects(soup: BeautifulSoup) -> list[dict[str, Any]]:
@@ -375,7 +373,6 @@ def apply_jsonld(product: dict[str, Any], obj: dict[str, Any], page_url: str = B
     product["description"] = product["description"] or clean_text(obj.get("description"))
 
 
-# ------------------------------ CS-Cart price logic ------------------------------
 
 SALE_PRICE_SELECTORS = [
     '[id^="sec_discounted_price_"]', '[id^="discounted_price_"]',
@@ -413,7 +410,6 @@ def card_stock(scope: Any) -> tuple[Optional[str], Optional[bool]]:
     return stock_status(text)
 
 
-# ------------------------------ Search cards ------------------------------
 
 CARD_SELECTORS = [".ty-grid-list__item", ".ty-product-list", ".ty-compact-list__item",
                   ".ty-column3", ".ty-column4", ".ty-column5", ".ty-scroller-list__item"]
@@ -519,7 +515,6 @@ def page_looks_blocked(title: str, soup: BeautifulSoup) -> bool:
     return any(m in (title or "").lower() or m in text for m in markers)
 
 
-# ------------------------------ Fetching (HTTP first, browser fallback) ------------------------------
 
 async def fetch_html(url: str) -> Optional[str]:
     """Plain HTTP through the browser's cookie jar. None if blocked / failed."""
@@ -550,12 +545,11 @@ async def browser_html(url: str, wait_selector: str) -> Optional[str]:
             await page.close()
 
 
-# ------------------------------ Search ------------------------------
 
 def build_search_url(keyword: str, page_no: int, narrow: bool) -> str:
     url = f"{SEARCH_URL}&q={quote_plus(keyword)}"
     if narrow:
-        url += "&pname=Y&match=all"      # CS-Cart: search product names only, all words
+        url += "&pname=Y&match=all"
     if page_no > 1:
         url += f"&page={page_no}"
     return url
@@ -570,7 +564,7 @@ async def search_page(keyword: str, page_no: int, narrow: bool, diag: list) -> l
         blocked = page_looks_blocked(title, soup)
         products = [] if blocked else products_from_soup(soup, url)
         diag.append({"url": url, "via": "http", "title": title, "blocked": blocked, "candidates": len(products)})
-        if products or (page_no > 1 and not blocked):   # empty later page = no more results
+        if products or (page_no > 1 and not blocked):
             return products
     html = await browser_html(url, ".ty-grid-list__item, .ty-product-list, a.product-title")
     if not html:
@@ -604,7 +598,7 @@ async def search_products_raw(keyword: str, limit: int, diag: list) -> list[dict
 
     narrow = True
     first = await search_page(keyword, 1, True, diag)
-    if not first:                           # name-only search found nothing: retry with the default search
+    if not first:
         narrow = False
         first = await search_page(keyword, 1, False, diag)
     new, rel = absorb(first)
@@ -623,7 +617,6 @@ async def search_products_raw(keyword: str, limit: int, diag: list) -> list[dict
     return (strict or loose)[:limit], len(seen)
 
 
-# ------------------------------ Detail page ------------------------------
 
 
 def stars_from(node: Any) -> Optional[float]:
@@ -697,7 +690,6 @@ def enrich_from_html(product: dict[str, Any], html: str) -> None:
         if product["title"]:
             break
 
-    # Restrict price/stock lookups to the main product block so related-product prices are never used.
     main = (soup.select_one(".ty-product-block") or soup.select_one("form[name^='product_form_']")
             or soup.select_one(".ty-product-detail") or soup)
 
@@ -803,7 +795,6 @@ async def enrich_product(product: dict[str, Any]) -> None:
         print(f"Detail enrichment skipped for {url}: {exc}", file=sys.stderr)
 
 
-# ------------------------------ Output cleanup ------------------------------
 
 REMOVED_FIELDS = {"in_stock", "purchasable", "sku", "brand_store_url", "highlights", "specifications",
                   "shipping", "shipping_cost", "return_policy", "payment_options", "official_store",
@@ -826,7 +817,6 @@ def finalize(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return products
 
 
-# ------------------------------ API ------------------------------
 
 
 @app.get("/")
@@ -862,7 +852,7 @@ async def search_products(
     diag: list = []
     try:
         products, total_seen = await search_products_raw(keyword, limit, diag)
-        if total_seen == 0:                 # nothing parsed at all: blocked or layout changed
+        if total_seen == 0:
             blocked = any(d.get("blocked") for d in diag)
             raise HTTPException(status_code=502, detail={
                 "reason": "Shopon served a bot-check/access-denied page" if blocked

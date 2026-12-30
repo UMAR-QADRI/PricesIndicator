@@ -1,16 +1,3 @@
-# metro.py
-# Metro Online (metro-online.pk) scraper: FastAPI + Playwright + BeautifulSoup
-# Version: 1.0.0  (same output attributes as priceoye.py)
-#
-# NOTE: metro-online.pk is a JavaScript app (content is rendered in the browser),
-# so this scraper combines the rendered DOM with the JSON the site loads in the
-# background. Prices on Metro can depend on the selected city/store.
-#
-# Install:
-#   pip install fastapi uvicorn playwright beautifulsoup4
-#   playwright install chromium
-# Run:
-#   python metro.py
 
 import sys
 import asyncio
@@ -46,7 +33,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 
 
-# ----------------------------- General helpers -----------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -134,7 +120,6 @@ def empty_product(url, title=None):
             "review_count": None, "reviews": []}
 
 
-# ----------------------------- JSON extraction -----------------------------
 def walk_json(value):
     out = []
     if isinstance(value, dict):
@@ -210,7 +195,6 @@ def schema_rating(schema):
     return rating, count
 
 
-# --------- Product dicts found in the site's own background JSON (API) ---------
 NAME_KEYS = ("product_name", "productName", "name", "title")
 PRICE_KEYS = ("sale_price", "salePrice", "special_price", "discounted_price", "discountedPrice", "final_price", "price")
 ORIG_KEYS = ("regular_price", "regularPrice", "original_price", "originalPrice", "compare_at_price", "mrp", "price")
@@ -272,7 +256,6 @@ def match_json_product(objects, title):
     return None
 
 
-# --------------------------------- Prices ----------------------------------
 def rs_amounts(text):
     return [price_to_integer(m) for m in re.findall(r"(?:Rs\.?|PKR|₨)\s*([\d,]+(?:\.\d+)?)", text or "", re.I)
             if price_to_integer(m) is not None]
@@ -313,7 +296,6 @@ def extract_discount(node):
     return None
 
 
-# ---------------------------- Ratings / reviews ----------------------------
 def extract_overall_rating(soup):
     rating = count = None
     for selector in ('[itemprop="ratingValue"]', "[data-rating]", "[class*='rating-value']", "[class*='average-rating']"):
@@ -435,7 +417,6 @@ def merge_reviews(*lists):
     return merged
 
 
-# ------------------------------ Search logic -------------------------------
 def is_product_link(href):
     path = urlparse(href or "").path.lower()
     return "/detail/" in path or "/product/" in path or "/products/" in path
@@ -578,7 +559,6 @@ async def scrape_search_pages(browser, keyword, limit):
         await context.close()
 
 
-# ---------------------------- Product scraping -----------------------------
 def extract_image(soup, page_url, schema=None):
     if schema:
         value = schema.get("image")
@@ -637,7 +617,6 @@ async def scrape_product(browser, item, semaphore):
             product["title"] = title
             api = match_json_product(captured_json + extract_json_objects(soup, embedded=True), title) or {}
 
-            # Price block: nearest ancestor of the <h1> that contains a price.
             block = h1
             for _ in range(6):
                 if block is None or rs_amounts(block.get_text(" ", strip=True)):
@@ -691,7 +670,6 @@ async def scrape_product(browser, item, semaphore):
         return product
 
 
-# --------------------------------- API -------------------------------------
 @app.get("/")
 async def home():
     return {"name": "Metro Online Product Scraper", "version": "1.0.0", "status": "running",

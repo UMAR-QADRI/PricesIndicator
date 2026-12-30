@@ -42,7 +42,6 @@ def address_policy(value: str) -> str:
     suffix = domain.rsplit(".", 1)[-1]
     if len(suffix) < 2 or any(unicodedata.category(c)[0] not in "LM" for c in suffix):
         raise ValueError("Enter a valid domain ending.")
-    # A project-specific typo rule, not a DNS or mailbox check.
     if re.fullmatch(r"[0-9]+gmail\.com", domain):
         raise ValueError("Check the spelling of gmail.com.")
     return value.lower()

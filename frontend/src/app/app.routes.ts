@@ -31,9 +31,6 @@ export const routes: Routes = [
     canActivate: [authGuard, adminGuard]
   },
 
-  // Backwards-compatible aliases for links created by earlier builds.
-
-
   { path: '', redirectTo: 'auth', pathMatch: 'full' },
   { path: '**', redirectTo: 'auth' }
 ];
