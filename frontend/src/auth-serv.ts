@@ -88,7 +88,24 @@ export interface ProductPriceHistoryEntry {
   recorded_at: string | null;
 }
 
+export interface Listing {
+  id: number;
+  title: string;
+  price: number | null;
+  currency: string | null;
+  source: string;
+  url: string | null;
+  stock: string | null;
+  updated: string | null;
+  issues: string[];
+}
+
 export interface ScraperProduct {
+  keyword_match?: boolean;
+  variant_details?: string;
+  match_status?: string;
+  equivalence_group?: string | null;
+  comparison_price?: number | null;
   id?: number | null;
   identity_key?: string | null;
   previous_price?: number | null;
@@ -234,6 +251,16 @@ export interface AdminAnalytics {
   providedIn: 'root'
 })
 export class AuthServ {
+  listings(title: string, source: string, offset: number) {
+    return this.http.get<{items: Listing[], more: boolean}>(this.apiUrl + '/api/admin/listings', {
+      headers: this.getAuthHeaders(), params: {title, source, offset}
+    });
+  }
+
+  removeListing(id: number) {
+    return this.http.delete<void>(this.apiUrl + '/api/admin/listings/' + id, {headers: this.getAuthHeaders()});
+  }
+
   private readonly apiUrl = 'http://localhost:8000';
 
   constructor(private http: HttpClient) {}

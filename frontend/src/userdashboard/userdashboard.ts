@@ -90,6 +90,11 @@ export class UserDashboard implements OnInit, OnDestroy {
   selectedReviews: NormalizedReview[] = [];
   reviewGalleryIndex: Record<number, number> = {};
   lightboxImage = '';
+  stock = 'all';
+  draftStock = 'all';
+  order = 'default';
+  draftOrder = 'default';
+  comparisonKey = '';
   filtersOpen = false;
   filtersError = '';
   filterPlatform = 'all';
@@ -291,6 +296,7 @@ export class UserDashboard implements OnInit, OnDestroy {
 
     this.searching = true;
     this.hasSearched = true;
+    this.comparisonKey = '';
     this.lastKeyword = keyword;
     this.lastCategoryLabel = this.categoryOptions.find(
       (option) => option.value === this.category
@@ -315,7 +321,7 @@ export class UserDashboard implements OnInit, OnDestroy {
               name: marketplace.name,
               enabled: true,
               available: true,
-              cache_days: 15
+              cache_days: selectedScrapers.find(s => s.id === marketplace.id)?.cache_days ?? 0
             }))
           : selectedScrapers;
 
@@ -400,7 +406,7 @@ export class UserDashboard implements OnInit, OnDestroy {
   }
 
   get activeFilterCount(): number {
-    let count = 0;
+    let count = Number(this.stock !== 'all') + Number(this.order !== 'default');
     if (this.category !== 'auto') {
       count += 1;
     }
@@ -490,6 +496,7 @@ export class UserDashboard implements OnInit, OnDestroy {
       .map((group) => ({
         scraper: group.scraper,
         products: group.products.filter((product) => {
+          if (this.stock !== 'all' && this.stockState(product) !== this.stock) return false;
           const brand = this.productBrand(product);
           const category = this.productCategory(product);
 
@@ -511,6 +518,7 @@ export class UserDashboard implements OnInit, OnDestroy {
             return true;
           }
 
+          if (this.currency(product) && this.currency(product) !== 'PKR') return false;
           const price = this.productPriceValue(product);
           if (price === null) {
             return true;
@@ -527,13 +535,93 @@ export class UserDashboard implements OnInit, OnDestroy {
       .filter((group) => group.products.length > 0);
 
     if (this.targetBudget !== null) {
-      groups = this.sortGroupsByTarget(groups, this.targetBudget);
+      groups = this.sortGroupsByTarget(groups.map(g => ({...g,
+        products: g.products.filter(p => !this.currency(p) || this.currency(p) === 'PKR')
+      })).filter(g => g.products.length), this.targetBudget);
     }
 
+    if (this.order !== 'default') {
+      // Each run retains its source heading even when stores interleave.
+      const ordered = groups.flatMap(({scraper, products}) => products.map(product => ({scraper, product})));
+      ordered.sort((a, b) => {
+        const x = this.productPriceValue(a.product);
+        const y = this.productPriceValue(b.product);
+        if (x === null || y === null) return Number(x === null) - Number(y === null);
+        return this.currency(a.product).localeCompare(this.currency(b.product)) ||
+          (this.order === 'asc' ? x - y : y - x);
+      });
+      groups = [];
+      for (const {scraper, product} of ordered) {
+        const last = groups.at(-1);
+        if (last?.scraper.id === scraper.id) last.products.push(product);
+        else groups.push({scraper, products: [product]});
+      }
+    }
     return groups;
   }
 
+  get storeCount(): number {
+    return new Set(this.filteredResultGroups.map(g => g.scraper.id)).size;
+  }
+
+  currency(p: ScraperProduct): string {
+    return String(p.currency || '').trim().toUpperCase();
+  }
+
+  stockState(p: ScraperProduct): string {
+    const states = [p.availability, p['stock_status'], p['in_stock'], p['stock']]
+      .map(v => String(v ?? '').split('/').pop()!.toLowerCase().replace(/[\s_-]/g, ''));
+    if (states.some(v => ['outofstock','soldout','unavailable','notavailable','false','discontinued'].includes(v))) return 'out';
+    return states.some(v => ['instock','available','true'].includes(v)) ? 'in' : 'unknown';
+  }
+
+  stockText(p: ScraperProduct): string {
+    return ({in: 'In stock', out: 'Out of stock'} as Record<string,string>)[this.stockState(p)] || 'Stock unknown';
+  }
+
+  freshness(p: ScraperProduct, days: number): string {
+    const age = Date.now() - Date.parse(String(p['last_fetched_at'] || ''));
+    if (!Number.isFinite(age) || age < 0 || !days) return 'Freshness unknown';
+    return age < days * 86400000 ? 'Within cache window' : 'Potentially stale';
+  }
+
+  get comparisons() {
+    type Deal = {p: ScraperProduct, store: ScraperInfo, price: number, url: string};
+    const buckets = new Map<string, Deal[]>();
+    for (const {scraper: store, products} of this.filteredResultGroups) {
+      if (!store.enabled || !this.scrapers.some(s => s.id === store.id && s.enabled)) continue;
+      for (const p of products) {
+        const price = p.comparison_price;
+        const currency = this.currency(p);
+        const url = this.productUrl(p);
+        if (p.keyword_match !== true || !price ||
+            !Number.isFinite(price) || price <= 0 || !/^[A-Z]{3}$/.test(currency) ||
+            !/^https?:\/\//i.test(url) || !URL.canParse(url) || this.stockState(p) === 'out') continue;
+        const key = currency;
+        const bucket = buckets.get(key) || [];
+        bucket.push({p, store, price, url});
+        buckets.set(key, bucket);
+      }
+    }
+    const keys = [...buckets.keys()].sort((a,b) => Number(b === 'PKR') - Number(a === 'PKR') ||
+      buckets.get(b)!.length - buckets.get(a)!.length || a.localeCompare(b));
+    const key = keys.includes(this.comparisonKey) ? this.comparisonKey : keys[0];
+    const stores = new Set<string>();
+    const links = new Set<string>();
+    const deals = (buckets.get(key) || []).sort((a,b) => a.price - b.price).filter(d => {
+      if (stores.has(d.store.id) || links.has(d.url)) return false;
+      stores.add(d.store.id);
+      links.add(d.url);
+      return true;
+    }).slice(0, 3);
+    return {keys, key, deals};
+  }
+
+  trackRank(index: number): number { return index; }
+
   openFilters(): void {
+    this.draftStock = this.stock;
+    this.draftOrder = this.order;
     this.filterDraftCategory = this.category;
     this.filterDraftScraperIds = [...this.selectedScraperIds];
     this.filterDraftPlatform = this.filterPlatform;
@@ -592,6 +680,10 @@ export class UserDashboard implements OnInit, OnDestroy {
       return;
     }
 
+    const needsSearch = this.keyword.trim() !== this.lastKeyword || this.category !== this.filterDraftCategory ||
+      this.filterDraftScraperIds.some(id => !this.selectedScraperIds.includes(id));
+    this.stock = this.draftStock;
+    this.order = this.draftOrder;
     this.category = this.filterDraftCategory;
     this.selectedScraperIds = [...this.filterDraftScraperIds];
     this.filterPlatform = this.filterDraftPlatform;
@@ -603,12 +695,15 @@ export class UserDashboard implements OnInit, OnDestroy {
     this.filtersError = '';
     this.filtersOpen = false;
 
-    if (this.keyword.trim()) {
+    if (needsSearch && this.keyword.trim()) {
       this.search();
     }
   }
 
   clearFilters(): void {
+    this.stock = this.draftStock = 'all';
+    this.order = this.draftOrder = 'default';
+    this.comparisonKey = '';
     this.category = 'auto';
     this.selectedScraperIds = this.scrapers.map((scraper) => scraper.id);
     this.filterPlatform = 'all';
@@ -706,7 +801,9 @@ export class UserDashboard implements OnInit, OnDestroy {
   }
 
   private productPriceValue(product: ScraperProduct): number | null {
-    return this.numericValue(product.price ?? product['current_price']);
+    const price = product.comparison_price === undefined
+      ? this.numericValue(product.price ?? product['current_price']) : product.comparison_price;
+    return price !== null && Number.isFinite(price) && price > 0 ? price : null;
   }
 
   wishlistProductKey(product: ScraperProduct): string {
@@ -1383,7 +1480,7 @@ export class UserDashboard implements OnInit, OnDestroy {
       return '';
     }
     const parsed = new Date(raw);
-    return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
   }
 
   productSavings(product: ScraperProduct): string {

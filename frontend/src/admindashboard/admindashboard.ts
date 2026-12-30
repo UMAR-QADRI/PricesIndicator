@@ -23,7 +23,7 @@ import {
 } from '../auth-serv';
 import { ThemeToggle } from '../app/theme-toggle';
 
-type AdminView = 'overview' | 'scrapers' | 'users' | 'analytics';
+type AdminView = 'listings' | 'overview' | 'scrapers' | 'users' | 'analytics';
 
 interface UsageSegment {
   id: string;
@@ -53,6 +53,51 @@ export class AdminDashboard implements OnInit {
   productLimitDraft: Record<string, number | null> = {};
   limitSaveId: string | null = null;
   readonly maxCacheDays = 3650;
+  rows: import('../auth-serv').Listing[] = [];
+  listingTitle = '';
+  listingSource = '';
+  listingOffset = 0;
+  moreListings = false;
+  listingBusy = false;
+  listingMessage = '';
+
+  review(offset = 0, message = ''): void {
+    if (this.listingBusy) return;
+    this.listingBusy = true;
+    this.listingMessage = message;
+    this.auth.listings(this.listingTitle, this.listingSource, offset).subscribe({
+      next: page => {
+        this.listingBusy = false;
+        if (!page.items.length && offset) return this.review(offset - 25, message);
+        this.rows = page.items;
+        this.moreListings = page.more;
+        this.listingOffset = offset;
+      },
+      error: () => {
+        this.rows = [];
+        this.moreListings = this.listingBusy = false;
+        this.listingOffset = 0;
+        this.listingMessage = message + ' Unable to load listings. Try again.';
+      }
+    });
+  }
+
+  removeListing(row: import('../auth-serv').Listing): void {
+    if (this.listingBusy || !window.confirm('Remove ' + row.title + ' from ' + row.source +
+      ' (#' + row.id + ') including its reviews and price history?')) return;
+    this.listingBusy = true;
+    this.auth.removeListing(row.id).subscribe({
+      next: () => {
+        this.listingBusy = false;
+        this.review(this.listingOffset, 'Listing removed.');
+      },
+      error: () => {
+        this.listingBusy = false;
+        this.listingMessage = 'Unable to remove listing. Refresh and try again.';
+      }
+    });
+  }
+
   activeView: AdminView = 'overview';
   user: AuthUser | null = null;
   loading = true;
@@ -93,6 +138,7 @@ export class AdminDashboard implements OnInit {
   scrapersLoading = false;
   scrapersError = '';
   scraperActionId: string | null = null;
+  toggleNotice: { id: string; text: string } | null = null;
   scraperMessage = '';
   scraperActionError = '';
   cacheDaysDraft: Record<string, number> = {};
@@ -163,6 +209,10 @@ export class AdminDashboard implements OnInit {
 
   setActiveView(view: AdminView): void {
     this.activeView = view;
+    if (view === 'listings') {
+      if (!this.scrapers.length) this.loadScrapers();
+      this.review();
+    }
     if (view === 'overview') {
       this.loadOverview();
     }
@@ -292,12 +342,17 @@ export class AdminDashboard implements OnInit {
     });
   }
 
+  trackScraperId(_index: number, scraper: ScraperInfo): string {
+    return scraper.id;
+  }
+
   toggleScraper(scraper: ScraperInfo): void {
     if (this.scraperActionId !== null) {
       return;
     }
 
     this.scraperActionId = scraper.id;
+    this.toggleNotice = null;
     this.scraperMessage = '';
     this.scraperActionError = '';
 
@@ -308,9 +363,10 @@ export class AdminDashboard implements OnInit {
           item.id === updated.id ? updated : item
         );
         this.cacheDaysDraft[updated.id] = updated.cache_days;
-        this.scraperMessage = `${updated.name} ${
-          updated.enabled ? 'enabled' : 'disabled'
-        } successfully.`;
+        this.toggleNotice = {
+          id: updated.id,
+          text: `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'} successfully.`
+        };
         this.loadOverview();
         this.loadAnalytics();
       },

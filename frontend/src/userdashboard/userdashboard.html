@@ -390,9 +390,6 @@
         *ngIf="!searching && searchedMarketplaces.length > 0"
         class="flex flex-wrap items-center gap-2 text-xs text-slate-400"
       >
-        <span class="font-semibold uppercase tracking-widest text-slate-500">
-          {{ lastCategoryLabel }}:
-        </span>
         <span
           *ngFor="let marketplace of searchedMarketplaces"
           class="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#071426] px-2.5 py-1 text-slate-300"
@@ -404,12 +401,6 @@
             [style.background-color]="['telex', 'dwatson', 'daraz', 'naheed'].includes(marketplace.id) ? '#173452' : '#fff'"
             (error)="missingLogos.add(marketplace.id)" />
           <ng-template #marketplaceText>{{ marketplace.name }}</ng-template>
-          <span class="text-slate-500">
-            · {{ scraperStatuses[marketplace.id] || 'database' }}
-            <ng-container *ngIf="scraperDurations[marketplace.id] !== undefined">
-              · {{ durationLabel(scraperDurations[marketplace.id]) }}
-            </ng-container>
-          </span>
         </span>
       </div>
 
@@ -440,7 +431,7 @@
           </button>
         </div>
         <p class="text-xs text-slate-400">
-          Showing {{ totalProducts }} products from {{ filteredResultGroups.length }} marketplaces
+          Showing {{ totalProducts }} products from {{ storeCount }} marketplaces
         </p>
       </div>
 
@@ -484,9 +475,40 @@
         No products found for "{{ lastKeyword }}".
       </div>
 
+      <ng-container *ngIf="!searching && !searchError">
+        <section *ngIf="comparisons as c" class="mt-5 rounded-xl border border-white/10 bg-[#0c1d33] p-5 shadow-lg" aria-label="Top 3 Cheapest Deals">
+          <h2 class="text-lg font-semibold text-white">Top 3 Cheapest Deals</h2>
+          <p class="mt-1 text-xs text-slate-400">One offer per store. Variants may differ. Prices and stock may change after collection.</p>
+          <select *ngIf="c.keys.length > 1" aria-label="Comparison currency" class="mt-3 max-w-full rounded-lg bg-[#071426] p-2 text-sm"
+            [ngModel]="c.key" (ngModelChange)="comparisonKey = $event">
+            <option *ngFor="let key of c.keys" [value]="key">{{key}}</option>
+          </select>
+          <p *ngIf="!c.deals.length" class="mt-3 text-sm text-slate-300">No matching deals with valid prices for this search and filters.</p>
+          <div class="mt-3 grid gap-3 md:grid-cols-3">
+            <article *ngFor="let d of c.deals; index as i; trackBy: trackRank" class="flex min-w-0 flex-col gap-2 rounded-xl border bg-[#071426] p-4 text-sm"
+              [ngClass]="i === 0 ? 'border-amber-300 shadow-md' : 'border-white/10'">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-amber-300">#{{i+1}}</strong>
+                <img class="h-7 w-16 rounded bg-white object-contain p-1" alt="" [src]="'/assets/marketplaces/' + d.store.id + (d.store.id === 'shopive' ? '.jpeg' : '.png')">
+                {{d.store.name}}
+              </div>
+              <img *ngIf="productImage(d.p)" class="h-28 w-full rounded-lg object-contain" [src]="productImage(d.p)" [alt]="productTitle(d.p)">
+              <h3 class="break-words font-semibold">{{productTitle(d.p)}}</h3>
+              <p class="break-words text-xs text-slate-400"><span *ngIf="d.p.variant_details">{{d.p.variant_details}} &middot; </span> {{stockText(d.p)}}</p>
+              <div class="mt-auto flex flex-wrap items-center gap-2">
+                <strong class="pi-price-current">{{currency(d.p)}} {{d.price | number:'1.0-2'}}</strong>
+                <s *ngIf="hasOriginalPrice(d.p)" class="text-slate-400">{{productOriginalPrice(d.p)}}</s>
+                <span *ngIf="d.p.discount" class="text-emerald-300">{{d.p.discount}}</span>
+              </div>
+              <span class="text-xs text-slate-400">{{freshness(d.p,d.store.cache_days)}} &middot; {{lastUpdated(d.p) || 'Update unavailable'}}</span>
+              <a class="rounded-lg bg-amber-300 p-2 text-center font-semibold text-slate-950" [href]="d.url" target="_blank" rel="noopener noreferrer">View Deal</a>
+            </article>
+          </div>
+        </section>
+      </ng-container>
       <div *ngIf="!searching" class="mt-5 space-y-6">
         <section
-          *ngFor="let group of filteredResultGroups"
+          *ngFor="let group of filteredResultGroups; trackBy: trackRank"
           class="min-w-0 rounded-xl border border-white/10 bg-[#0c1d33] p-5 sm:p-6"
         >
           <div class="flex flex-col gap-2 border-b border-white/10 pb-4 sm:flex-row sm:items-center sm:justify-between">
@@ -543,6 +565,7 @@
               <div class="min-w-0 flex-1">
                 <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">{{ group.scraper.name }}</p>
                 <h3 class="mt-1 break-words text-sm font-semibold leading-5 text-slate-100">{{ productTitle(product) }}</h3>
+                <p class="mt-1 text-xs text-slate-400">{{stockText(product)}} &middot; {{freshness(product,group.scraper.cache_days)}} {{lastUpdated(product)}}</p>
                 <p *ngIf="productBrand(product) || productModel(product)" class="mt-1 truncate text-xs text-slate-400">
                   {{ brandModel(product) }}
                 </p>
@@ -640,6 +663,14 @@
 
         <section>
           <h3 class="text-xs font-semibold uppercase tracking-widest text-slate-400">Price preferences</h3>
+          <div class="mt-3 grid grid-cols-2 gap-3 text-sm">
+            <label>Availability<select class="mt-1 w-full rounded-lg bg-[#071426] p-2" name="stock" [(ngModel)]="draftStock">
+              <option value="all">All products</option><option value="in">In stock</option><option value="out">Out of stock</option>
+            </select></label>
+            <label>Sort by<select class="mt-1 w-full rounded-lg bg-[#071426] p-2" name="order" [(ngModel)]="draftOrder">
+              <option value="default">Default / Relevance</option><option value="asc">Price: Low to High</option><option value="desc">Price: High to Low</option>
+            </select></label>
+          </div>
           <div class="mt-3 grid grid-cols-2 gap-3">
             <label for="draft-min-price" class="block">
               <span class="text-[11px] text-slate-500">Minimum price</span>
@@ -949,7 +980,7 @@
                 <span class="text-slate-500">Seller</span> <span class="font-medium text-slate-100">{{ productSeller(selectedProduct) }}</span>
               </div>
               <div *ngIf="lastUpdated(selectedProduct)" class="rounded-lg border border-white/10 bg-[#071426] px-3 py-2">
-                <span class="text-slate-500">Updated</span> <span class="font-medium text-slate-100">{{ lastUpdated(selectedProduct) }}</span>
+                <span class="text-slate-500">Prices and stock may change. Updated</span> <span class="font-medium text-slate-100">{{ lastUpdated(selectedProduct) }}</span>
               </div>
             </div>
 

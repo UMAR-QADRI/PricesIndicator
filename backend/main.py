@@ -51,6 +51,7 @@ from analytics_service import (
     record_search_event,
     update_search_event_source,
 )
+from comparison import compare_results
 from models import (
     LoginEvent,
     OTPChallenge,
@@ -2155,6 +2156,64 @@ async def list_scrapers(
     return {"scrapers": get_scrapers()}
 
 
+@app.get("/api/admin/listings")
+async def review_listings(
+    admin: Annotated[User, Depends(get_admin_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    title: Annotated[str, Query(max_length=200)] = "",
+    source: Annotated[str, Query(max_length=100)] = "",
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+):
+    duplicates = func.count().over(
+        partition_by=(Product.scraper_name, func.lower(func.trim(Product.product_name)))
+    )
+    query = select(Product, duplicates)
+    if title.strip():
+        query = query.where(Product.product_name.icontains(title.strip(), autoescape=True))
+    if source:
+        query = query.where(Product.scraper_name == source)
+    rows = (await db.execute(query.order_by(Product.id.desc()).offset(offset).limit(26))).all()
+    items = []
+    for product, count in rows[:25]:
+        price = product.current_price
+        stock = product.availability or product.stock_status
+        issues = []
+        if not product.product_name.strip():
+            issues.append("Missing title")
+        if price is None or not price.is_finite() or price <= 0:
+            issues.append("Invalid price")
+            price = None
+        if not product.currency:
+            issues.append("Missing currency")
+        if not (product.product_url or "").startswith(("http://", "https://")):
+            issues.append("Invalid link")
+        if not stock:
+            issues.append("Unknown stock")
+        if not product.product_image:
+            issues.append("Missing image")
+        if count > 1:
+            issues.append("Possible duplicate")
+        items.append({
+            "id": product.id, "title": product.product_name, "price": price,
+            "currency": product.currency, "source": product.marketplace_name,
+            "url": product.product_url, "stock": stock, "updated": product.last_fetched_at,
+            "issues": issues,
+        })
+    return {"items": items, "more": len(rows) > 25}
+
+
+@app.delete("/api/admin/listings/{listing_id}", status_code=204)
+async def remove_listing(
+    listing_id: RecordId,
+    admin: Annotated[User, Depends(get_admin_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    removed = await db.scalar(delete(Product).where(Product.id == listing_id).returning(Product.id))
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Listing not found.")
+    await db.commit()
+
+
 @app.post("/api/scrapers/search")
 async def search_scraper_products(
     data: ScraperSearchRequest,
@@ -2476,6 +2535,7 @@ async def search_scraper_products(
         "category_source": category_source,
         "marketplaces": marketplaces,
         "results": results,
+        "equivalence_groups": compare_results(keyword, results),
         "errors": errors,
         "statuses": final_statuses,
         "raw_counts": raw_counts,

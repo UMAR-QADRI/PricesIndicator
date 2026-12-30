@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, NEVER, throwError } from 'rxjs';
 
 import { AuthServ } from '../auth-serv';
 import { AdminDashboard } from './admindashboard';
@@ -123,5 +123,31 @@ describe('AdminDashboard', () => {
     expect(component.activityPeak).toBe(10);
     expect(component.activityPolyline).toBe('0,8 100,42');
     expect(component.keywordBarPercent(5)).toBe(100);
+  });
+
+  it('loads listings, confirms removal, refreshes and handles errors', () => {
+    const row = {id:42,title:'Test',source:'Store',issues:['Possible duplicate']};
+    const listings = jasmine.createSpy().and.returnValues(of({items:[row],more:false}),of({items:[],more:false}));
+    const removeListing = jasmine.createSpy().and.returnValue(of(null));
+    Object.assign(authStub,{listings,removeListing});
+    component.setActiveView('listings');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Possible duplicate');
+    const confirm = spyOn(window,'confirm').and.returnValues(false,true,true);
+    const target = component.rows[0];
+    component.removeListing(target);
+    expect(removeListing).not.toHaveBeenCalled();
+    component.removeListing(target);
+    expect(removeListing).toHaveBeenCalledWith(42);
+    expect(component.rows.length).toBe(0);
+    expect(component.listingMessage).toContain('removed');
+    removeListing.and.returnValue(throwError(() => new Error()));
+    component.removeListing(target);
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(component.listingMessage).toContain('Unable');
+    expect(component.listingBusy).toBeFalse();
+    listings.and.returnValue(NEVER);
+    component.review();
+    expect(component.listingBusy).toBeTrue();
   });
 });

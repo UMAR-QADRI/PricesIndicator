@@ -379,8 +379,9 @@ describe('UserDashboard', () => {
     const host = fixture.nativeElement as HTMLElement;
     const logo = host.querySelector('img[alt="Daraz"]') as HTMLImageElement;
     expect(logo.src).toContain('/marketplaces/daraz.png');
-    expect(logo.parentElement?.textContent).toContain('success');
-    expect(logo.parentElement?.textContent).toContain('2.5s');
+    const strip = logo.parentElement!.parentElement!;
+    expect(strip.querySelectorAll('img').length).toBe(2);
+    expect(strip.textContent?.trim()).toBe('');
     const heading = Array.from(host.querySelectorAll('h2')).find(h => h.textContent?.includes('No matching data'));
     expect(heading?.nextElementSibling?.textContent?.trim()).toBe('PriceOye');
     logo.dispatchEvent(new Event('error'));
@@ -410,4 +411,89 @@ describe('UserDashboard', () => {
     expect(component.resultGroups.length).toBe(0);
     expect(fixture.nativeElement.textContent).toContain('No products found for "Unsupported".');
   });
+
+  it('ranks keyword offers across variants within a currency before the stores, with real links and logos', () => {
+    const title = 'Samsung Galaxy S25 Ultra 256GB';
+    const offer = (price: number, store: string, currency = 'PKR') => ({
+      price, comparison_price: price, currency, title, keyword_match: true, match_status: 'uncertain',
+      equivalence_group: null, product_url: 'https://example.org/' + store,
+      availability: 'InStock', image: 'data:,'
+    });
+    const stores = ['daraz','priceoye','mega','naheed'];
+    component.scrapers = stores.map(id => ({id, name: id, enabled:true, available:true, cache_days:5}));
+    component.selectedScraperIds = stores;
+    searchResponse.marketplaces = component.scrapers;
+    searchResponse.results = {
+      daraz: [offer(310000,'daraz'), offer(311000,'daraz2'), offer(15,'other','USD')],
+      priceoye: [offer(305000,'priceoye'), {...offer(1,'bad'),keyword_match:false,match_status:'different',title:'S24'}],
+      mega: [offer(315000,'mega'), {...offer(2,'sold'),availability:'OutOfStock'}],
+      naheed: [offer(299000,'naheed'), {...offer(3,'zero'),comparison_price:null}]
+    };
+    component.keyword = title;
+    component.search();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const panel = root.querySelector('[aria-label="Top 3 Cheapest Deals"]')!;
+    expect(panel.querySelectorAll('article').length).toBe(3);
+    expect(panel.textContent).toContain(title);
+    expect(panel.textContent).toContain('299,000');
+    expect(panel.querySelector('img')!.src).toContain('/naheed.png');
+    expect(panel.querySelector('a')!.href).toBe('https://example.org/naheed');
+    expect(panel.querySelector('a')!.target).toBe('_blank');
+    expect(panel.compareDocumentPosition(panel.parentElement!.querySelector('.space-y-6')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(component.comparisons.deals.map(d => d.price)).toEqual([299000,305000,310000]);
+    component.comparisonKey = 'USD';
+    expect(component.comparisons.deals.length).toBe(1);
+    component.stock = 'out';
+    fixture.detectChanges();
+    expect(panel.textContent).toContain('No matching deals');
+  });
+
+  it('combines stock, bounds and global price direction without mutating results', () => {
+    searchResponse.results = {daraz:[{price:30,availability:'In Stock'},{price:10,availability:'InStock'},{}],
+      priceoye:[{price:20,availability:'InStock'},{price:5,availability:'Sold Out'}]};
+    component.keyword = 'tea';
+    component.search();
+    const prices = () => component.filteredResultGroups.flatMap(g => g.products.map(p => p.price));
+    component.openFilters();
+    component.draftStock = 'in';
+    component.draftOrder = 'asc';
+    component.filterDraftMinPrice = 15;
+    component.applyFilters();
+    expect(prices()).toEqual([20,30]);
+    component.order = 'desc';
+    expect(prices()).toEqual([30,20]);
+    component.stock = 'out';
+    component.filterMinPrice = null;
+    expect(prices()).toEqual([5]);
+    component.stock = 'all';
+    expect(prices()).toEqual([30,20,10,5,undefined]);
+    component.clearFilters();
+    expect(prices()).toEqual([30,10,undefined,20,5]);
+    expect(component.freshness({},5)).toContain('unknown');
+    expect(component.freshness({last_fetched_at:new Date().toISOString()},5)).toContain('Within');
+    expect(component.freshness({last_fetched_at:'2020-01-01'},5)).toContain('stale');
+  });
+
+  for (const query of ['iPhone 17 Pro Max', 'Samsung Galaxy S25 Ultra', 'Redmi Note 14', 'HP Laptop']) {
+    it('shows mixed configurations for ' + query, () => {
+      const offer = (id: string, price: number | null, size: string, currency = 'PKR') => ({
+        title: query + ' ' + size, keyword_match: true, comparison_price: price, price, currency,
+        product_url: 'https://example.org/' + id, variant_details: 'Storage: ' + size,
+        equivalence_group: query + size
+      });
+      searchResponse.results = {
+        daraz: [offer('a',320,'256GB'), offer('b',300,'256GB'), offer('c',1,'1TB','USD')],
+        priceoye: [offer('d',310,'512GB'), offer('e',null,'128GB')]
+      };
+      component.keyword = query;
+      component.search();
+      fixture.detectChanges();
+      const panel = fixture.nativeElement.querySelector('[aria-label="Top 3 Cheapest Deals"]');
+      expect(component.comparisons.deals.map(d => d.price)).toEqual([300,310]);
+      expect(panel.textContent).toContain('Storage: 512GB');
+      expect(panel.textContent).toContain('Storage: 256GB');
+      expect(panel.textContent).not.toContain('No matching deals');
+    });
+  }
 });
